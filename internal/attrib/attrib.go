@@ -1,0 +1,349 @@
+package attrib
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/chiral-recall/chiral-recall/internal/cache"
+	"github.com/chiral-recall/chiral-recall/internal/storage"
+	"github.com/chiral-recall/chiral-recall/internal/types"
+)
+
+// ContentSet holds stable-content hashes for a request, used for Stage 2
+// multi-candidate discrimination.
+type ContentSet struct {
+	SystemHash   string // SHA256 of system content
+	MessagesHash string // multiset hash of historical messages' content
+	ToolsHash    string // multiset hash of tool name->schema pairs
+}
+
+// defaultThreshold is the minimum LCP match length for Stage 1 attribution.
+const defaultThreshold = 200
+
+// defaultSimilarity is the minimum Jaccard similarity for Stage 3 n-gram attribution.
+const defaultSimilarity = 0.80
+
+// Attributor orchestrates the three-stage session attribution process.
+type Attributor struct {
+	tree       *cache.RadixTree
+	blobs      *storage.BlobStore
+	threshold  int     // minimum LCP length for stage 1 (default 200)
+	similarity float64 // n-gram similarity threshold (default 0.80)
+}
+
+// New creates an Attributor with default thresholds.
+func New(tree *cache.RadixTree, blobs *storage.BlobStore) *Attributor {
+	return &Attributor{
+		tree:       tree,
+		blobs:      blobs,
+		threshold:  defaultThreshold,
+		similarity: defaultSimilarity,
+	}
+}
+
+// Attribute determines whether req belongs to an existing session or starts a new one.
+// Returns the session ID, the expected turn number, whether it's a new session,
+// a diff type annotation (empty unless Stage 3 matched), and any error.
+func (a *Attributor) Attribute(req *types.Request) (sessionID string, turnNumber int, isNew bool, diffType string, err error) {
+	key := serializeRequestCanonical(req)
+	candidates, matchLen := a.tree.LCP(key)
+
+	// Stage 1: hard LCP filter
+	if matchLen < a.threshold {
+		return a.createNewSession(key, req)
+	}
+
+	if len(candidates) == 1 {
+		// Single candidate passed LCP — attribute directly.
+		c := candidates[0]
+		return a.attributeTo(key, req, c.SessionID, c.TurnNumber+1, "")
+	}
+
+	// Stage 2: content-set hash comparison
+	currSet := extractCurrentContentSet(req)
+
+	for _, c := range candidates {
+		prevReq, loadErr := a.loadRequest(c.SessionID, c.TurnNumber)
+		if loadErr != nil {
+			continue
+		}
+
+		prevSet := extractPreviousContentSet(prevReq)
+		allMatch, mismatchedFields := compareContentSets(currSet, prevSet)
+
+		if allMatch {
+			return a.attributeTo(key, req, c.SessionID, c.TurnNumber+1, "")
+		}
+
+		if len(mismatchedFields) == 1 {
+			// Stage 3: n-gram check on the mismatched segment
+			segA := extractSegment(mismatchedFields[0], prevReq)
+			segB := extractSegment(mismatchedFields[0], req)
+			sim := NGramSimilarity(segA, segB, 5)
+			if sim >= a.similarity {
+				return a.attributeTo(key, req, c.SessionID, c.TurnNumber+1, "dynamic_content")
+			}
+		}
+		// < 2 hash matches or n-gram < threshold -> exclude this candidate
+	}
+
+	// No candidate matched — create new session
+	return a.createNewSession(key, req)
+}
+
+// ---------------------------------------------------------------------------
+// Stage 1: serialization
+// ---------------------------------------------------------------------------
+
+// canonicalReq is a struct with deterministic field order for JSON serialization.
+type canonicalReq struct {
+	Provider   string          `json:"provider"`
+	Model      string          `json:"model"`
+	System     string          `json:"system"`
+	Messages   []types.Message `json:"messages"`
+	Tools      []types.Tool    `json:"tools"`
+	ToolChoice json.RawMessage `json:"tool_choice"`
+	Params     []types.Param   `json:"params"`
+}
+
+// serializeRequestCanonical produces a deterministic byte representation of a
+// request for prefix matching in the radix tree. Field order is fixed.
+func serializeRequestCanonical(req *types.Request) []byte {
+	cr := canonicalReq{
+		Provider:   req.Provider,
+		Model:      req.Model,
+		System:     req.System,
+		Messages:   req.Messages,
+		Tools:      req.Tools,
+		ToolChoice: req.ToolChoice,
+		Params:     req.Params,
+	}
+	data, _ := json.Marshal(cr)
+	return data
+}
+
+// ---------------------------------------------------------------------------
+// Stage 2: content-set hashing
+// ---------------------------------------------------------------------------
+
+// extractCurrentContentSet builds a ContentSet for the current (incoming)
+// request. The last user message is excluded because it is the new prompt.
+func extractCurrentContentSet(req *types.Request) ContentSet {
+	return ContentSet{
+		SystemHash:   hashString(req.System),
+		MessagesHash: hashMessages(req.Messages, true),
+		ToolsHash:    hashTools(req.Tools),
+	}
+}
+
+// extractPreviousContentSet builds a ContentSet for a previous turn's request.
+// All messages are included because the previous turn's full context is the
+// history the current turn builds on.
+func extractPreviousContentSet(req *types.Request) ContentSet {
+	return ContentSet{
+		SystemHash:   hashString(req.System),
+		MessagesHash: hashMessages(req.Messages, false),
+		ToolsHash:    hashTools(req.Tools),
+	}
+}
+func hashString(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return fmt.Sprintf("%x", h)
+}
+
+// hashMessages returns a multiset hash of the messages. When excludeLastUser
+// is true, the last user message is omitted from the hash set.
+func hashMessages(msgs []types.Message, excludeLastUser bool) string {
+	if len(msgs) == 0 {
+		return hashString("")
+	}
+
+	if excludeLastUser {
+		msgs = excludeLastUserMessage(msgs)
+		if len(msgs) == 0 {
+			return hashString("")
+		}
+	}
+
+	hashes := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		// Serialize the message to a canonical string
+		msgStr := messageToCanonicalString(m)
+		h := sha256.Sum256([]byte(msgStr))
+		hashes = append(hashes, fmt.Sprintf("%x", h))
+	}
+	sort.Strings(hashes)
+
+	combined := strings.Join(hashes, ",")
+	ch := sha256.Sum256([]byte(combined))
+	return fmt.Sprintf("%x", ch)
+}
+
+// excludeLastUserMessage returns the messages slice with the last user message
+// (by position) removed, if one exists.
+func excludeLastUserMessage(msgs []types.Message) []types.Message {
+	lastUserIdx := -1
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "user" {
+			lastUserIdx = i
+			break
+		}
+	}
+	if lastUserIdx < 0 {
+		return msgs
+	}
+	result := make([]types.Message, 0, len(msgs)-1)
+	result = append(result, msgs[:lastUserIdx]...)
+	result = append(result, msgs[lastUserIdx+1:]...)
+	return result
+}
+
+// messageToCanonicalString produces a deterministic string for a message.
+func messageToCanonicalString(m types.Message) string {
+	contentStr := contentToString(m.Content)
+	return m.Role + ":" + contentStr
+}
+
+// contentToString converts the interface{} content to a string for hashing.
+func contentToString(c interface{}) string {
+	switch v := c.(type) {
+	case string:
+		return v
+	default:
+		data, _ := json.Marshal(v)
+		return string(data)
+	}
+}
+
+// hashTools returns a multiset hash of all tools. Each tool's name+raw schema
+// is individually SHA256-hashed, the hashes are sorted, concatenated, and
+// SHA256-hashed again.
+func hashTools(tools []types.Tool) string {
+	if len(tools) == 0 {
+		return hashString("")
+	}
+	hashes := make([]string, 0, len(tools))
+	for _, t := range tools {
+		toolStr := t.Name + ":" + string(t.Schema)
+		h := sha256.Sum256([]byte(toolStr))
+		hashes = append(hashes, fmt.Sprintf("%x", h))
+	}
+	sort.Strings(hashes)
+
+	combined := strings.Join(hashes, ",")
+	ch := sha256.Sum256([]byte(combined))
+	return fmt.Sprintf("%x", ch)
+}
+
+// compareContentSets compares two content sets and returns whether all three
+// fields match, and which field(s) (by name) mismatch.
+func compareContentSets(a, b ContentSet) (allMatch bool, mismatchedFields []string) {
+	if a.SystemHash != b.SystemHash {
+		mismatchedFields = append(mismatchedFields, "system")
+	}
+	if a.MessagesHash != b.MessagesHash {
+		mismatchedFields = append(mismatchedFields, "messages")
+	}
+	if a.ToolsHash != b.ToolsHash {
+		mismatchedFields = append(mismatchedFields, "tools")
+	}
+	return len(mismatchedFields) == 0, mismatchedFields
+}
+
+// ---------------------------------------------------------------------------
+// Stage 3: n-gram similarity
+// ---------------------------------------------------------------------------
+
+// extractSegment returns the string form of a named segment from a request.
+// Called only for the single mismatched field identified in Stage 2.
+func extractSegment(field string, req *types.Request) string {
+	switch field {
+	case "system":
+		return req.System
+	case "messages":
+		var b strings.Builder
+		for _, m := range req.Messages {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(messageToCanonicalString(m))
+		}
+		return b.String()
+	case "tools":
+		var b strings.Builder
+		for i, t := range req.Tools {
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(t.Name)
+			b.WriteByte(':')
+			b.Write(t.Schema)
+		}
+		return b.String()
+	default:
+		return ""
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+// createNewSession generates a fresh session entry in the tree and blob store.
+func (a *Attributor) createNewSession(key []byte, req *types.Request) (sessionID string, turnNumber int, isNew bool, diffType string, err error) {
+	sessionID = fmt.Sprintf("sess_%x", sha256.Sum256(key))[:20]
+	turnNumber = 1
+	isNew = true
+	diffType = ""
+
+	a.tree.Insert(key, sessionID, turnNumber, time.Now())
+
+	if saveErr := a.saveRequest(sessionID, turnNumber, key, req); saveErr != nil {
+		return "", 0, false, "", saveErr
+	}
+	return sessionID, turnNumber, isNew, diffType, nil
+}
+
+// attributeTo associates the request with an existing session.
+func (a *Attributor) attributeTo(key []byte, req *types.Request, sessID string, nextTurn int, dt string) (sessionID string, turnNumber int, isNew bool, diffType string, err error) {
+	a.tree.Insert(key, sessID, nextTurn, time.Now())
+
+	if saveErr := a.saveRequest(sessID, nextTurn, key, req); saveErr != nil {
+		return "", 0, false, "", saveErr
+	}
+	return sessID, nextTurn, false, dt, nil
+}
+
+// saveRequest persists both the canonical key and the full request JSON.
+func (a *Attributor) saveRequest(sessionID string, turnNumber int, key []byte, req *types.Request) error {
+	// Save canonical serialized key for future LCP matching
+	if _, err := a.blobs.Save(sessionID, turnNumber, "canonical", key); err != nil {
+		return fmt.Errorf("save canonical blob: %w", err)
+	}
+	// Save full request for content-set extraction in subsequent turns
+	reqData, err := json.Marshal(req)
+	if err != nil {
+		return fmt.Errorf("marshal request: %w", err)
+	}
+	if _, err := a.blobs.Save(sessionID, turnNumber, "request", reqData); err != nil {
+		return fmt.Errorf("save request blob: %w", err)
+	}
+	return nil
+}
+
+// loadRequest loads a previously saved request from blob storage.
+func (a *Attributor) loadRequest(sessionID string, turnNumber int) (*types.Request, error) {
+	data, err := a.blobs.Load(sessionID, turnNumber, "request")
+	if err != nil {
+		return nil, fmt.Errorf("load request blob: %w", err)
+	}
+	var req types.Request
+	if err := json.Unmarshal(data, &req); err != nil {
+		return nil, fmt.Errorf("unmarshal request: %w", err)
+	}
+	return &req, nil
+}
