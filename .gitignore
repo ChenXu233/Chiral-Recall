@@ -11,6 +11,7 @@ bin/
 # Go 工作区
 go.work
 frontend/node_modules/
+frontend/node_modules_old/
 frontend/dist/*
 !frontend/dist/.gitkeep
 frontend/*.local
