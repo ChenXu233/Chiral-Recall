@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
 import type { Session, SessionDetail, DiffResult } from '../types';
+import { fetchSessions, fetchSessionDetail, fetchTurnDiff } from '../api/client';
 import SessionList from '../components/SessionList.vue';
 import TurnTimeline from '../components/TurnTimeline.vue';
 import DiffViewer from '../components/DiffViewer.vue';
 
-const API_BASE = '';
 
 const sessions = ref<Session[]>([]);
 const selectedSessionId = ref('');
@@ -14,21 +14,6 @@ const selectedTurnNumber = ref(0);
 const diff = ref<DiffResult | null>(null);
 const loadingDiff = ref(false);
 
-async function fetchSessions(): Promise<Session[]> {
-  const resp = await fetch(`${API_BASE}/api/sessions`);
-  const data = await resp.json();
-  return data.sessions || [];
-}
-
-async function fetchSessionDetail(id: string): Promise<SessionDetail> {
-  const resp = await fetch(`${API_BASE}/api/sessions/${id}`);
-  return resp.json();
-}
-
-async function fetchTurnDiff(sessionId: string, turnNumber: number): Promise<DiffResult> {
-  const resp = await fetch(`${API_BASE}/api/turns/${sessionId}_${turnNumber}/diff`);
-  return resp.json();
-}
 
 async function onSessionSelect(id: string) {
   selectedSessionId.value = id;
