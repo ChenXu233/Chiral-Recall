@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 
 	"github.com/chiral-recall/chiral-recall/internal/types"
 )
@@ -18,7 +18,7 @@ type SQLiteStore struct {
 // NewSQLiteStore opens (or creates) a SQLite database at path and auto-migrates the schema.
 // Use ":memory:" for in-memory testing.
 func NewSQLiteStore(path string) (*SQLiteStore, error) {
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}

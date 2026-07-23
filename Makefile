@@ -9,7 +9,7 @@ build-frontend:
 
 # 后端构建（含 embed 前端产物）
 build-backend:
-	CGO_ENABLED=1 go build -ldflags="-s -w" -trimpath -o bin/chiral-recall ./cmd/proxy
+	CGO_ENABLED=0 go build -ldflags="-s -w" -trimpath -o bin/chiral-recall ./cmd/proxy
 
 # 跑全部测试
 test:
