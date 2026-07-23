@@ -1,4 +1,5 @@
 package main
+
 // @title Chiral-Recall API
 // @version 1.0
 // @description Cache miss diagnostics proxy API
@@ -7,7 +8,6 @@ package main
 
 import (
 	"context"
-	"embed"
 	"io/fs"
 	"log"
 	"net/http"
@@ -17,15 +17,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/chiral-recall/chiral-recall/frontend"
 	"github.com/chiral-recall/chiral-recall/internal/attrib"
 	"github.com/chiral-recall/chiral-recall/internal/cache"
 	"github.com/chiral-recall/chiral-recall/internal/optimizer"
 	"github.com/chiral-recall/chiral-recall/internal/server"
 	"github.com/chiral-recall/chiral-recall/internal/storage"
 )
-
-//go:embed web/dashboard/*.html web/dashboard/*.js web/dashboard/*.css
-var dashboardFS embed.FS
 
 func main() {
 	cfg := loadConfig()
@@ -68,7 +66,7 @@ func main() {
 	dashboard := server.NewDashboard(sqliteStore, blobStore)
 
 	// Create embedded dashboard file system for production.
-	dashSub, err := fs.Sub(dashboardFS, "web/dashboard")
+	dashSub, err := fs.Sub(frontend.DistFS, "dist")
 	if err != nil {
 		log.Fatalf("sub filesystem: %v", err)
 	}
