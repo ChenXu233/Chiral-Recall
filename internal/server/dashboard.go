@@ -1,0 +1,117 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/chiral-recall/chiral-recall/internal/diff"
+	"github.com/chiral-recall/chiral-recall/internal/storage"
+)
+
+// Dashboard provides the cache-miss diagnostics Web UI API.
+type Dashboard struct {
+	sqlite *storage.SQLiteStore
+	blobs  *storage.BlobStore
+}
+
+// NewDashboard creates a new Dashboard wired to the given stores.
+func NewDashboard(sqlite *storage.SQLiteStore, blobs *storage.BlobStore) *Dashboard {
+	return &Dashboard{sqlite: sqlite, blobs: blobs}
+}
+
+// ServeAPI routes within /api/* to the appropriate handler.
+func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.URL.Path == "/api/sessions":
+		d.handleListSessions(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/sessions/"):
+		d.handleSessionDetail(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/turns/"):
+		d.handleTurnDiff(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (d *Dashboard) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	sessions, err := d.sqlite.ListSessions(50, 0)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{"sessions": sessions})
+}
+
+func (d *Dashboard) handleSessionDetail(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/sessions/")
+	if id == "" {
+		http.NotFound(w, r)
+		return
+	}
+
+	session, err := d.sqlite.GetSession(id)
+	if err != nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+
+	turns, err := d.sqlite.GetSessionTurns(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"session": session,
+		"turns":   turns,
+	})
+}
+
+func (d *Dashboard) handleTurnDiff(w http.ResponseWriter, r *http.Request) {
+	// Expected URL: /api/turns/{sessionID}_{turnNum}/diff
+	path := strings.TrimPrefix(r.URL.Path, "/api/turns/")
+	turnID := strings.TrimSuffix(path, "/diff")
+	if turnID == "" {
+		http.Error(w, "invalid turn id", http.StatusBadRequest)
+		return
+	}
+
+	// The turnID format is sessionID_turnNumber. Split on the last underscore.
+	parts := strings.Split(turnID, "_")
+	if len(parts) < 2 {
+		http.Error(w, "invalid turn id", http.StatusBadRequest)
+		return
+	}
+
+	turnNum, err := strconv.Atoi(parts[len(parts)-1])
+	if err != nil {
+		http.Error(w, "invalid turn number", http.StatusBadRequest)
+		return
+	}
+	sessionID := strings.Join(parts[:len(parts)-1], "_")
+
+	if turnNum <= 1 {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{"diff": nil, "message": "first turn, no previous to diff against"})
+		return
+	}
+
+	prevBlob, err := d.blobs.Load(sessionID, turnNum-1, "raw")
+	if err != nil {
+		http.Error(w, "previous turn blob not found", http.StatusNotFound)
+		return
+	}
+	currBlob, err := d.blobs.Load(sessionID, turnNum, "raw")
+	if err != nil {
+		http.Error(w, "current turn blob not found", http.StatusNotFound)
+		return
+	}
+
+	result := diff.GenerateDiff(prevBlob, currBlob)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(result)
+}

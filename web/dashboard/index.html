@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Chiral-Recall Dashboard</title>
+<link rel="stylesheet" href="/dashboard/style.css">
+</head>
+<body>
+<div id="app">
+    <header>
+        <h1>Chiral-Recall</h1>
+        <span class="subtitle">Cache Miss Diagnostics</span>
+    </header>
+    <div id="main">
+        <aside id="session-list">
+            <h2>Sessions</h2>
+            <div id="sessions"></div>
+        </aside>
+        <section id="detail">
+            <div id="turn-timeline"></div>
+            <div id="diff-viewer"></div>
+        </section>
+    </div>
+</div>
+<script src="/dashboard/app.js"></script>
+</body>
+</html>
