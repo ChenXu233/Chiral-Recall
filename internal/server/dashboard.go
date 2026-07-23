@@ -35,6 +35,13 @@ func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleListSessions godoc
+// @Summary List sessions
+// @Description Get all sessions with cache statistics
+// @Tags sessions
+// @Produce json
+// @Success 200 {object} map[string][]types.Session
+// @Router /api/sessions [get]
 func (d *Dashboard) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	sessions, err := d.sqlite.ListSessions(50, 0)
 	if err != nil {
@@ -45,6 +52,15 @@ func (d *Dashboard) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{"sessions": sessions})
 }
 
+// handleSessionDetail godoc
+// @Summary Get session detail
+// @Description Get session with all turns
+// @Tags sessions
+// @Produce json
+// @Param id path string true "Session ID"
+// @Success 200 {object} map[string]interface{}
+// @Failure 404 {string} string "not found"
+// @Router /api/sessions/{id} [get]
 func (d *Dashboard) handleSessionDetail(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/sessions/")
 	if id == "" {
@@ -70,7 +86,16 @@ func (d *Dashboard) handleSessionDetail(w http.ResponseWriter, r *http.Request) 
 		"turns":   turns,
 	})
 }
-
+// handleTurnDiff godoc
+// @Summary Get turn diff
+// @Description Get diff between consecutive turns
+// @Tags turns
+// @Produce json
+// @Param id path string true "Turn ID (format: sessionID_turnNumber)"
+// @Success 200 {object} diff.DiffResult
+// @Failure 400 {string} string "invalid turn id"
+// @Failure 404 {string} string "blob not found"
+// @Router /api/turns/{id}/diff [get]
 func (d *Dashboard) handleTurnDiff(w http.ResponseWriter, r *http.Request) {
 	// Expected URL: /api/turns/{sessionID}_{turnNum}/diff
 	path := strings.TrimPrefix(r.URL.Path, "/api/turns/")

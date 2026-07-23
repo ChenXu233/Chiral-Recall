@@ -1,4 +1,9 @@
 package main
+// @title Chiral-Recall API
+// @version 1.0
+// @description Cache miss diagnostics proxy API
+// @host localhost:9000
+// @BasePath /
 
 import (
 	"context"

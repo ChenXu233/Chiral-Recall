@@ -1,0 +1,119 @@
+basePath: /
+definitions:
+  diff.DiffResult:
+    properties:
+      diff_type:
+        type: string
+      hunks:
+        items:
+          type: string
+        type: array
+      raw:
+        type: string
+      stats:
+        $ref: '#/definitions/diff.DiffStats'
+    type: object
+  diff.DiffStats:
+    properties:
+      deletions:
+        type: integer
+      insertions:
+        type: integer
+      lines:
+        type: integer
+    type: object
+  types.Session:
+    properties:
+      cache_hits:
+        type: integer
+      cache_misses:
+        type: integer
+      created_at:
+        type: string
+      id:
+        type: string
+      model:
+        type: string
+      provider:
+        type: string
+      turn_count:
+        type: integer
+      updated_at:
+        type: string
+    type: object
+host: localhost:9000
+info:
+  contact: {}
+  description: Cache miss diagnostics proxy API
+  title: Chiral-Recall API
+  version: "1.0"
+paths:
+  /api/sessions:
+    get:
+      description: Get all sessions with cache statistics
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              items:
+                $ref: '#/definitions/types.Session'
+              type: array
+            type: object
+      summary: List sessions
+      tags:
+      - sessions
+  /api/sessions/{id}:
+    get:
+      description: Get session with all turns
+      parameters:
+      - description: Session ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: not found
+          schema:
+            type: string
+      summary: Get session detail
+      tags:
+      - sessions
+  /api/turns/{id}/diff:
+    get:
+      description: Get diff between consecutive turns
+      parameters:
+      - description: 'Turn ID (format: sessionID_turnNumber)'
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/diff.DiffResult'
+        "400":
+          description: invalid turn id
+          schema:
+            type: string
+        "404":
+          description: blob not found
+          schema:
+            type: string
+      summary: Get turn diff
+      tags:
+      - turns
+swagger: "2.0"

@@ -1,0 +1,181 @@
+{
+    "swagger": "2.0",
+    "info": {
+        "description": "Cache miss diagnostics proxy API",
+        "title": "Chiral-Recall API",
+        "contact": {},
+        "version": "1.0"
+    },
+    "host": "localhost:9000",
+    "basePath": "/",
+    "paths": {
+        "/api/sessions": {
+            "get": {
+                "description": "Get all sessions with cache statistics",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "List sessions",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "array",
+                                "items": {
+                                    "$ref": "#/definitions/types.Session"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/sessions/{id}": {
+            "get": {
+                "description": "Get session with all turns",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Get session detail",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "not found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/turns/{id}/diff": {
+            "get": {
+                "description": "Get diff between consecutive turns",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "turns"
+                ],
+                "summary": "Get turn diff",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Turn ID (format: sessionID_turnNumber)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/diff.DiffResult"
+                        }
+                    },
+                    "400": {
+                        "description": "invalid turn id",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "blob not found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "definitions": {
+        "diff.DiffResult": {
+            "type": "object",
+            "properties": {
+                "diff_type": {
+                    "type": "string"
+                },
+                "hunks": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "raw": {
+                    "type": "string"
+                },
+                "stats": {
+                    "$ref": "#/definitions/diff.DiffStats"
+                }
+            }
+        },
+        "diff.DiffStats": {
+            "type": "object",
+            "properties": {
+                "deletions": {
+                    "type": "integer"
+                },
+                "insertions": {
+                    "type": "integer"
+                },
+                "lines": {
+                    "type": "integer"
+                }
+            }
+        },
+        "types.Session": {
+            "type": "object",
+            "properties": {
+                "cache_hits": {
+                    "type": "integer"
+                },
+                "cache_misses": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "turn_count": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        }
+    }
+}
