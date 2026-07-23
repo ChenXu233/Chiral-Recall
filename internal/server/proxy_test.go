@@ -267,7 +267,7 @@ func TestNewHandler(t *testing.T) {
 		},
 		client: &http.Client{},
 	}
-	handler := NewHandler(proxy, nil)
+	handler := NewHandler(proxy, nil, nil)
 
 	req := httptest.NewRequest("GET", "/health", nil)
 	w := httptest.NewRecorder()

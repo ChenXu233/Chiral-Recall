@@ -70,23 +70,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("sub filesystem: %v", err)
 	}
-	dashFileServer := http.FileServer(http.FS(dashSub))
+	// Register routes via handler with embedded dashboard filesystem.
+	handler := server.NewHandler(proxy, dashboard, http.FS(dashSub))
+	mux := handler.(*http.ServeMux)
 
-	// Register routes.
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/chat/completions", proxy.HandleRequest)
-	mux.HandleFunc("/v1/messages", proxy.HandleRequest)
-
-	// Dashboard API and embedded static files.
-	if dashboard != nil {
-		mux.Handle("/api/", http.StripPrefix("/api", http.HandlerFunc(dashboard.ServeAPI)))
-		mux.Handle("/dashboard/", http.StripPrefix("/dashboard/", dashFileServer))
-	}
-
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"status":"ok"}`))
-	})
 
 	// Start background TTL cleanup.
 	ttl := time.Duration(cfg.TTLSeconds) * time.Second
