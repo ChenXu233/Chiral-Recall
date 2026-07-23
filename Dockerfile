@@ -8,12 +8,13 @@ RUN npm run build
 
 # Stage 2: 构建后端
 FROM golang:1.24-alpine AS backend-build
+RUN apk add --no-cache gcc musl-dev
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=frontend-build /app/frontend/dist ./frontend/dist
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -trimpath -o /chiral-recall ./cmd/proxy
+RUN CGO_ENABLED=1 go build -ldflags="-s -w" -trimpath -o /chiral-recall ./cmd/proxy
 
 # Stage 3: 最终镜像
 FROM alpine:3.20
