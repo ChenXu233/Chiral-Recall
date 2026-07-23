@@ -1,7 +1,19 @@
 <script setup lang="ts">
-import HelloWorld from './components/HelloWorld.vue'
+import Dashboard from './views/Dashboard.vue'
 </script>
 
 <template>
-  <HelloWorld />
+  <Dashboard />
 </template>
+
+<style>
+body {
+  margin: 0;
+  padding: 0;
+  background: #0d1117;
+}
+
+#app {
+  min-height: 100vh;
+}
+</style>
