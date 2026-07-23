@@ -9,7 +9,7 @@ func NewHandler(proxy *Proxy, dashboard *Dashboard, dashFS http.FileSystem) http
 	mux.HandleFunc("/v1/messages", proxy.HandleRequest)          // Anthropic
 	// Dashboard API routes.
 	if dashboard != nil {
-		mux.Handle("/api/", http.StripPrefix("/api", http.HandlerFunc(dashboard.ServeAPI)))
+		mux.Handle("/api/", http.HandlerFunc(dashboard.ServeAPI))
 	}
 	if dashFS != nil {
 		mux.Handle("/dashboard/", http.StripPrefix("/dashboard/", http.FileServer(dashFS)))

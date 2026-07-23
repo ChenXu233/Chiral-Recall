@@ -187,7 +187,7 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 // forwardUpstream sends the prepared request to the upstream provider endpoint.
-func (p *Proxy) forwardUpstream(ctx context.Context, path string, body []byte, _ http.Header) (*http.Response, error) {
+func (p *Proxy) forwardUpstream(ctx context.Context, path string, body []byte, origHeaders http.Header) (*http.Response, error) {
 	upstreamURL := p.config.UpstreamURL + path
 	req, err := http.NewRequestWithContext(ctx, "POST", upstreamURL, bytes.NewReader(body))
 	if err != nil {
@@ -195,7 +195,20 @@ func (p *Proxy) forwardUpstream(ctx context.Context, path string, body []byte, _
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+p.config.APIKey)
+
+	if strings.Contains(path, "/v1/messages") {
+		// Anthropic: set both x-api-key and Authorization Bearer for gateway compatibility
+		req.Header.Set("x-api-key", p.config.APIKey)
+		req.Header.Set("Authorization", "Bearer "+p.config.APIKey)
+		if v := origHeaders.Get("anthropic-version"); v != "" {
+			req.Header.Set("anthropic-version", v)
+		} else {
+			req.Header.Set("anthropic-version", "2023-06-01")
+		}
+	} else {
+		// OpenAI: use Authorization Bearer
+		req.Header.Set("Authorization", "Bearer "+p.config.APIKey)
+	}
 
 	return p.client.Do(req)
 }
