@@ -443,3 +443,244 @@ func TestProxyPipeline_CreatesSession(t *testing.T) {
 		t.Errorf("expected model gpt-4, got %s", firstSession.Model)
 	}
 }
+
+
+// TestMultiTurnSession verifies that multiple turns within the same session
+// are accumulated correctly: each turn is persisted, turn numbers increment,
+// and blobs are saved for every turn.
+func TestMultiTurnSession(t *testing.T) {
+	// All turns use the same request body so attribution links them to one session.
+	// This validates turn accumulation, blob persistence, and session tracking
+	// across multiple requests through the full proxy pipeline.
+	reqBody := `{"model":"gpt-4","messages":[{"role":"system","content":"You are helpful"},{"role":"user","content":"Hello"}]}`
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"id":     "cmpl-multi-turn",
+			"object": "chat.completion",
+			"choices": []interface{}{map[string]interface{}{
+				"message": map[string]interface{}{"role": "assistant", "content": "OK"},
+			}},
+			"usage": map[string]interface{}{
+				"prompt_tokens":     100,
+				"completion_tokens": 50,
+				"cached_tokens":     0,
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	blobStore := storage.NewBlobStore(t.TempDir())
+	sqliteStore, err := storage.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqliteStore.Close()
+
+	tree := cache.New()
+	attributor := attrib.New(tree, blobStore)
+	opt := optimizer.New()
+
+	proxy := &Proxy{
+		attributor: attributor,
+		tree:       tree,
+		blobs:      blobStore,
+		sqlite:     sqliteStore,
+		optimizer:  opt,
+		config: ProxyConfig{
+			UpstreamURL: upstream.URL,
+			APIKey:      "sk-test",
+			Provider:    "openai",
+			TTL:         time.Hour,
+		},
+		client: &http.Client{},
+	}
+
+	proxyServer := httptest.NewServer(http.HandlerFunc(proxy.HandleRequest))
+	defer proxyServer.Close()
+
+	// Send 3 identical requests — they should accumulate in one session.
+	for i := 0; i < 3; i++ {
+		resp, err := http.Post(proxyServer.URL+"/v1/chat/completions",
+			"application/json", strings.NewReader(reqBody))
+		if err != nil {
+			t.Fatalf("turn %d: post failed: %v", i+1, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("turn %d: expected 200, got %d", i+1, resp.StatusCode)
+		}
+	}
+
+	// Verify sessions exist
+	sessions, err := sqliteStore.ListSessions(10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) == 0 {
+		t.Fatal("no sessions created")
+	}
+	session := sessions[0]
+
+	// Verify turns exist (backfill is async, so we retry)
+	var recordedTurns []*types.Turn
+	for attempt := 0; attempt < 40; attempt++ {
+		recordedTurns, err = sqliteStore.GetSessionTurns(session.ID)
+		if err == nil && len(recordedTurns) >= 3 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(recordedTurns) < 3 {
+		t.Fatalf("expected 3 turns, got %d", len(recordedTurns))
+	}
+	// Re-fetch session to get updated TurnCount from async backfills
+	session, err = sqliteStore.GetSession(session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.TurnCount != 3 {
+		t.Errorf("expected TurnCount=3, got %d", session.TurnCount)
+	}
+
+	// Turn numbers should be 1, 2, 3
+	for i, turn := range recordedTurns {
+		expectedNum := i + 1
+		if turn.TurnNumber != expectedNum {
+			t.Errorf("turn %d: expected turn_number %d, got %d", i, expectedNum, turn.TurnNumber)
+		}
+		if turn.SessionID != session.ID {
+			t.Errorf("turn %d: expected session_id %s, got %s", i, session.ID, turn.SessionID)
+		}
+		if turn.CacheHit == nil {
+			t.Errorf("turn %d: expected cache_hit to be set", i)
+		}
+	}
+
+	// Blobs should exist for each turn
+	for i := 1; i <= 3; i++ {
+		blobData, err := blobStore.Load(session.ID, i, "raw")
+		if err != nil {
+			t.Errorf("turn %d: expected raw blob: %v", i, err)
+			continue
+		}
+		if !strings.Contains(string(blobData), "gpt-4") {
+			t.Errorf("turn %d: raw blob missing expected content", i)
+		}
+	}
+}
+
+
+func TestProxyPipeline_Streaming(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		chunks := []string{
+			`data: {"id":"cmpl-stream","object":"chat.completion.chunk","choices":[{"delta":{"role":"assistant"},"index":0}]}` + "\n\n",
+			`data: {"id":"cmpl-stream","object":"chat.completion.chunk","choices":[{"delta":{"content":"Hello"},"index":0}]}` + "\n\n",
+			`data: {"id":"cmpl-stream","object":"chat.completion.chunk","choices":[{"delta":{"content":" world"},"index":0}]}` + "\n\n",
+			"data: [DONE]\n\n",
+		}
+		for _, chunk := range chunks {
+			w.Write([]byte(chunk))
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+	defer upstream.Close()
+
+	blobStore := storage.NewBlobStore(t.TempDir())
+	sqliteStore, err := storage.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqliteStore.Close()
+
+	tree := cache.New()
+	attributor := attrib.New(tree, blobStore)
+	opt := optimizer.New()
+
+	proxy := &Proxy{
+		attributor: attributor,
+		tree:       tree,
+		blobs:      blobStore,
+		sqlite:     sqliteStore,
+		optimizer:  opt,
+		config: ProxyConfig{
+			UpstreamURL: upstream.URL,
+			APIKey:      "sk-test",
+			Provider:    "openai",
+			TTL:         time.Hour,
+		},
+		client: &http.Client{},
+	}
+
+	proxyServer := httptest.NewServer(http.HandlerFunc(proxy.HandleRequest))
+	defer proxyServer.Close()
+
+	reqBody := `{"model":"gpt-4","messages":[{"role":"user","content":"hi"}],"stream":true}`
+	req, err := http.NewRequest("POST", proxyServer.URL+"/v1/chat/completions",
+		strings.NewReader(reqBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+
+	// Read full SSE response body
+	fullBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(fullBody), "Hello") {
+		t.Errorf("response missing expected SSE content: %s", string(fullBody))
+	}
+	if !strings.Contains(string(fullBody), "[DONE]") {
+		t.Errorf("response missing [DONE] marker: %s", string(fullBody))
+	}
+
+	// Wait for async backfill
+	time.Sleep(100 * time.Millisecond)
+
+	sessions, err := sqliteStore.ListSessions(10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) == 0 {
+		t.Fatal("expected session to be created")
+	}
+
+	var recordedTurns []*types.Turn
+	for attempt := 0; attempt < 20; attempt++ {
+		recordedTurns, err = sqliteStore.GetSessionTurns(sessions[0].ID)
+		if err == nil && len(recordedTurns) > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(recordedTurns) == 0 {
+		t.Fatal("expected turn to be backfilled for streaming request")
+	}
+
+	// Verify blob was saved
+	blobData, err := blobStore.Load(sessions[0].ID, 1, "raw")
+	if err != nil {
+		t.Fatalf("expected raw blob to be saved: %v", err)
+	}
+	if !strings.Contains(string(blobData), "gpt-4") {
+		t.Errorf("raw blob missing expected content: %s", string(blobData))
+	}
+}
