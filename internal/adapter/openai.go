@@ -1,0 +1,255 @@
+package adapter
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+
+	"github.com/chiral-recall/chiral-recall/internal/types"
+)
+
+func decodeOpenai(raw []byte) (*types.Request, error) {
+	req := &types.Request{Raw: raw, Provider: "openai"}
+
+	orderedKeys, fieldMap, err := parseOrderedJSON(raw)
+	if err != nil {
+		return nil, fmt.Errorf("openai decode: %w", err)
+	}
+
+	// Model
+	if rawModel, ok := fieldMap["model"]; ok {
+		var s string
+		if err := json.Unmarshal(rawModel, &s); err != nil {
+			return nil, fmt.Errorf("openai decode model: %w", err)
+		}
+		req.Model = s
+	}
+
+	// Messages
+	if rawMsgs, ok := fieldMap["messages"]; ok {
+		msgs, systemText, err := decodeOpenaiMessages(rawMsgs)
+		if err != nil {
+			return nil, fmt.Errorf("openai decode messages: %w", err)
+		}
+		req.Messages = msgs
+		req.System = systemText
+	}
+
+	// Tools
+	if rawTools, ok := fieldMap["tools"]; ok {
+		tools, err := decodeOpenaiTools(rawTools)
+		if err != nil {
+			return nil, fmt.Errorf("openai decode tools: %w", err)
+		}
+		req.Tools = tools
+	}
+
+	// Tool choice
+	if rawChoice, ok := fieldMap["tool_choice"]; ok {
+		req.ToolChoice = json.RawMessage(rawChoice)
+	}
+
+	// Params: everything NOT in the known set, in order
+	knownKeys := map[string]bool{
+		"model": true, "messages": true, "tools": true, "tool_choice": true,
+	}
+	for _, k := range orderedKeys {
+		if knownKeys[k] {
+			continue
+		}
+		req.Params = append(req.Params, types.Param{Key: k, Value: json.RawMessage(fieldMap[k])})
+	}
+
+	return req, nil
+}
+
+func decodeOpenaiMessages(raw []byte) ([]types.Message, string, error) {
+	var rawMsgs []json.RawMessage
+	if err := json.Unmarshal(raw, &rawMsgs); err != nil {
+		return nil, "", err
+	}
+
+	messages := make([]types.Message, 0, len(rawMsgs))
+	var systemParts []string
+
+	for _, rawMsg := range rawMsgs {
+		var f map[string]json.RawMessage
+		if err := json.Unmarshal(rawMsg, &f); err != nil {
+			return nil, "", err
+		}
+
+		var role string
+		if err := json.Unmarshal(f["role"], &role); err != nil {
+			return nil, "", err
+		}
+
+		msg := types.Message{Role: role}
+		if rawContent, ok := f["content"]; ok {
+			// Try to decode as string first
+			var s string
+			if err := json.Unmarshal(rawContent, &s); err == nil {
+				msg.Content = s
+				if role == "system" {
+					systemParts = append(systemParts, s)
+				}
+			} else {
+				// Array or object content — store as RawMessage
+				msg.Content = json.RawMessage(rawContent)
+			}
+		}
+
+		messages = append(messages, msg)
+	}
+
+	systemText := joinSystemParts(systemParts)
+	return messages, systemText, nil
+}
+
+func decodeOpenaiTools(raw []byte) ([]types.Tool, error) {
+	var rawTools []json.RawMessage
+	if err := json.Unmarshal(raw, &rawTools); err != nil {
+		return nil, err
+	}
+
+	tools := make([]types.Tool, 0, len(rawTools))
+	for _, rawTool := range rawTools {
+		var wrapper struct {
+			Type     string          `json:"type"`
+			Function json.RawMessage `json:"function"`
+		}
+		if err := json.Unmarshal(rawTool, &wrapper); err != nil {
+			return nil, err
+		}
+		if wrapper.Type != "function" {
+			continue
+		}
+
+		var fn struct {
+			Name        string          `json:"name"`
+			Description string          `json:"description"`
+			Parameters  json.RawMessage `json:"parameters"`
+		}
+		if err := json.Unmarshal(wrapper.Function, &fn); err != nil {
+			return nil, err
+		}
+
+		t := types.Tool{
+			Name:   fn.Name,
+			Schema: fn.Parameters,
+			Raw:    rawTool,
+		}
+		tools = append(tools, t)
+	}
+
+	return tools, nil
+}
+
+func encodeOpenai(req *types.Request) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+
+	// model
+	writeJSONString(&buf, "model", req.Model, false)
+
+	// messages
+	msgs := encodeOpenaiMessages(req)
+	buf.WriteString(",\"messages\":")
+	msgsRaw, err := json.Marshal(msgs)
+	if err != nil {
+		return nil, err
+	}
+	buf.Write(msgsRaw)
+
+	// tools
+	if len(req.Tools) > 0 {
+		tools, err := encodeOpenaiTools(req.Tools)
+		if err != nil {
+			return nil, err
+		}
+		buf.WriteString(",\"tools\":")
+		toolsRaw, err := json.Marshal(tools)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(toolsRaw)
+	}
+
+	// tool_choice
+	if req.ToolChoice != nil {
+		buf.WriteString(",\"tool_choice\":")
+		buf.Write(req.ToolChoice)
+	}
+
+	// params
+	for _, p := range req.Params {
+		buf.WriteByte(',')
+		writeJSONKey(&buf, p.Key)
+		buf.WriteByte(':')
+		buf.Write(p.Value)
+	}
+
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+func encodeOpenaiMessages(req *types.Request) []map[string]interface{} {
+	var result []map[string]interface{}
+
+	// If System is non-empty, prepend it as first message
+	if req.System != "" {
+		result = append(result, map[string]interface{}{
+			"role":    "system",
+			"content": req.System,
+		})
+	}
+
+	// Add non-system messages (to avoid duplicating the system message)
+	for _, m := range req.Messages {
+		if m.Role == "system" && req.System != "" {
+			continue // skip system message — already handled by the System field
+		}
+		msg := map[string]interface{}{
+			"role":    m.Role,
+			"content": m.Content,
+		}
+		result = append(result, msg)
+	}
+
+	return result
+}
+
+func encodeOpenaiTools(tools []types.Tool) ([]map[string]interface{}, error) {
+	result := make([]map[string]interface{}, 0, len(tools))
+	for _, t := range tools {
+		wrapper := map[string]interface{}{
+			"type": "function",
+		}
+
+		if t.Raw != nil {
+			// Try to reconstruct from Raw to preserve original structure
+			var wrapperCheck struct {
+				Function json.RawMessage `json:"function"`
+			}
+			if err := json.Unmarshal(t.Raw, &wrapperCheck); err == nil && len(wrapperCheck.Function) > 0 {
+				// Use the original raw function block, just update name/params
+				var fnMap map[string]interface{}
+				if err := json.Unmarshal(wrapperCheck.Function, &fnMap); err == nil {
+					fnMap["name"] = t.Name
+					fnMap["parameters"] = json.RawMessage(t.Schema)
+					wrapper["function"] = fnMap
+					result = append(result, wrapper)
+					continue
+				}
+			}
+		}
+
+		// Fallback: build fresh
+		fn := map[string]interface{}{
+			"name":       t.Name,
+			"parameters": json.RawMessage(t.Schema),
+		}
+		wrapper["function"] = fn
+		result = append(result, wrapper)
+	}
+	return result, nil
+}

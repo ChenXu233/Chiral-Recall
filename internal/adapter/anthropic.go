@@ -1,0 +1,198 @@
+package adapter
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+
+	"github.com/chiral-recall/chiral-recall/internal/types"
+)
+
+func decodeAnthropic(raw []byte) (*types.Request, error) {
+	req := &types.Request{Raw: raw, Provider: "anthropic"}
+
+	orderedKeys, fieldMap, err := parseOrderedJSON(raw)
+	if err != nil {
+		return nil, fmt.Errorf("anthropic decode: %w", err)
+	}
+
+	// Model
+	if rawModel, ok := fieldMap["model"]; ok {
+		var s string
+		if err := json.Unmarshal(rawModel, &s); err != nil {
+			return nil, fmt.Errorf("anthropic decode model: %w", err)
+		}
+		req.Model = s
+	}
+
+	// System — top-level field
+	if rawSystem, ok := fieldMap["system"]; ok {
+		var s string
+		if err := json.Unmarshal(rawSystem, &s); err != nil {
+			return nil, fmt.Errorf("anthropic decode system: %w", err)
+		}
+		req.System = s
+	}
+
+	// Messages
+	if rawMsgs, ok := fieldMap["messages"]; ok {
+		msgs, err := decodeAnthropicMessages(rawMsgs)
+		if err != nil {
+			return nil, fmt.Errorf("anthropic decode messages: %w", err)
+		}
+		req.Messages = msgs
+	}
+
+	// Tools
+	if rawTools, ok := fieldMap["tools"]; ok {
+		tools, err := decodeAnthropicTools(rawTools)
+		if err != nil {
+			return nil, fmt.Errorf("anthropic decode tools: %w", err)
+		}
+		req.Tools = tools
+	}
+
+	// Params: everything NOT in the known set, in order
+	knownKeys := map[string]bool{
+		"model": true, "system": true, "messages": true, "tools": true,
+	}
+	for _, k := range orderedKeys {
+		if knownKeys[k] {
+			continue
+		}
+		req.Params = append(req.Params, types.Param{Key: k, Value: json.RawMessage(fieldMap[k])})
+	}
+
+	return req, nil
+}
+
+func decodeAnthropicMessages(raw []byte) ([]types.Message, error) {
+	var rawMsgs []json.RawMessage
+	if err := json.Unmarshal(raw, &rawMsgs); err != nil {
+		return nil, err
+	}
+
+	messages := make([]types.Message, 0, len(rawMsgs))
+	for _, rawMsg := range rawMsgs {
+		var f map[string]json.RawMessage
+		if err := json.Unmarshal(rawMsg, &f); err != nil {
+			return nil, err
+		}
+
+		var role string
+		if err := json.Unmarshal(f["role"], &role); err != nil {
+			return nil, err
+		}
+
+		msg := types.Message{Role: role}
+		if rawContent, ok := f["content"]; ok {
+			var s string
+			if err := json.Unmarshal(rawContent, &s); err == nil {
+				msg.Content = s
+			} else {
+				msg.Content = json.RawMessage(rawContent)
+			}
+		}
+
+		messages = append(messages, msg)
+	}
+
+	return messages, nil
+}
+
+func decodeAnthropicTools(raw []byte) ([]types.Tool, error) {
+	var rawTools []json.RawMessage
+	if err := json.Unmarshal(raw, &rawTools); err != nil {
+		return nil, err
+	}
+
+	tools := make([]types.Tool, 0, len(rawTools))
+	for _, rawTool := range rawTools {
+		var f struct {
+			Name        string          `json:"name"`
+			InputSchema json.RawMessage `json:"input_schema"`
+		}
+		if err := json.Unmarshal(rawTool, &f); err != nil {
+			return nil, err
+		}
+
+		t := types.Tool{
+			Name:   f.Name,
+			Schema: f.InputSchema,
+			Raw:    rawTool,
+		}
+		tools = append(tools, t)
+	}
+
+	return tools, nil
+}
+
+func encodeAnthropic(req *types.Request) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+
+	// model
+	writeJSONString(&buf, "model", req.Model, false)
+
+	// system — top-level field
+	if req.System != "" {
+		buf.WriteByte(',')
+		writeJSONKey(&buf, "system")
+		buf.WriteByte(':')
+		buf.WriteByte('"')
+		buf.WriteString(escapeJSONString(req.System))
+		buf.WriteByte('"')
+	}
+
+	// messages
+	msgs := make([]map[string]interface{}, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		msgs = append(msgs, map[string]interface{}{
+			"role":    m.Role,
+			"content": m.Content,
+		})
+	}
+	buf.WriteString(",\"messages\":")
+	msgsRaw, err := json.Marshal(msgs)
+	if err != nil {
+		return nil, err
+	}
+	buf.Write(msgsRaw)
+
+	// tools
+	if len(req.Tools) > 0 {
+		tools, err := encodeAnthropicTools(req.Tools)
+		if err != nil {
+			return nil, err
+		}
+		buf.WriteString(",\"tools\":")
+		toolsRaw, err := json.Marshal(tools)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(toolsRaw)
+	}
+
+	// params
+	for _, p := range req.Params {
+		buf.WriteByte(',')
+		writeJSONKey(&buf, p.Key)
+		buf.WriteByte(':')
+		buf.Write(p.Value)
+	}
+
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+func encodeAnthropicTools(tools []types.Tool) ([]map[string]interface{}, error) {
+	result := make([]map[string]interface{}, 0, len(tools))
+	for _, t := range tools {
+		toolObj := map[string]interface{}{
+			"name": t.Name,
+			"input_schema": json.RawMessage(t.Schema),
+		}
+		result = append(result, toolObj)
+	}
+	return result, nil
+}

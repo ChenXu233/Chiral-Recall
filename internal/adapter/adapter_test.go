@@ -1,0 +1,576 @@
+package adapter
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/chiral-recall/chiral-recall/internal/types"
+)
+
+func TestOpenAIDecodeRoundTrip(t *testing.T) {
+	raw := []byte(`{
+		"model": "gpt-4o",
+		"messages": [
+			{"role": "system", "content": "You are helpful"},
+			{"role": "user", "content": "Hello"},
+			{"role": "assistant", "content": "Hi!"},
+			{"role": "user", "content": "Write code"}
+		],
+		"tools": [
+			{
+				"type": "function",
+				"function": {
+					"name": "write_file",
+					"description": "Write to a file",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"path": { "type": "string" }
+						},
+						"required": ["path"]
+					}
+				}
+			}
+		],
+		"tool_choice": "auto",
+		"temperature": 0.7,
+		"max_tokens": 1000
+	}`)
+
+	req, err := Decode("openai", raw)
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+
+	// Verify model
+	if req.Model != "gpt-4o" {
+		t.Errorf("Model = %q, want %q", req.Model, "gpt-4o")
+	}
+
+	// Verify system extracted
+	if req.System != "You are helpful" {
+		t.Errorf("System = %q, want %q", req.System, "You are helpful")
+	}
+
+	// Verify messages
+	if len(req.Messages) != 4 {
+		t.Fatalf("Messages count = %d, want 4", len(req.Messages))
+	}
+	if req.Messages[0].Role != "system" || req.Messages[0].Content != "You are helpful" {
+		t.Errorf("Message[0] = %+v", req.Messages[0])
+	}
+	if req.Messages[1].Role != "user" || req.Messages[1].Content != "Hello" {
+		t.Errorf("Message[1] = %+v", req.Messages[1])
+	}
+	if req.Messages[2].Role != "assistant" || req.Messages[2].Content != "Hi!" {
+		t.Errorf("Message[2] = %+v", req.Messages[2])
+	}
+	if req.Messages[3].Role != "user" || req.Messages[3].Content != "Write code" {
+		t.Errorf("Message[3] = %+v", req.Messages[3])
+	}
+
+	// Verify tools
+	if len(req.Tools) != 1 {
+		t.Fatalf("Tools count = %d, want 1", len(req.Tools))
+	}
+	if req.Tools[0].Name != "write_file" {
+		t.Errorf("Tool[0].Name = %q, want %q", req.Tools[0].Name, "write_file")
+	}
+	// Schema should be the parameters object
+	var schema map[string]interface{}
+	if err := json.Unmarshal(req.Tools[0].Schema, &schema); err != nil {
+		t.Fatalf("Tool.Schema invalid JSON: %v", err)
+	}
+	if schema["type"] != "object" {
+		t.Errorf("Schema type = %v, want object", schema["type"])
+	}
+	// Raw should preserve full tool def
+	if len(req.Tools[0].Raw) == 0 {
+		t.Errorf("Tool.Raw is empty")
+	}
+
+	// Verify tool_choice
+	if string(req.ToolChoice) != `"auto"` {
+		t.Errorf("ToolChoice = %s, want %q", string(req.ToolChoice), `"auto"`)
+	}
+
+	// Verify params
+	paramMap := make(map[string]json.RawMessage)
+	for _, p := range req.Params {
+		paramMap[p.Key] = p.Value
+	}
+	if string(paramMap["temperature"]) != "0.7" {
+		t.Errorf("Params[temperature] = %s, want 0.7", string(paramMap["temperature"]))
+	}
+	if string(paramMap["max_tokens"]) != "1000" {
+		t.Errorf("Params[max_tokens] = %s, want 1000", string(paramMap["max_tokens"]))
+	}
+
+	// Verify Raw preserved
+	if len(req.Raw) == 0 {
+		t.Errorf("Raw is empty")
+	}
+
+	// --- Encode round trip ---
+	encoded, err := Encode(req)
+	if err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+
+	// Decode again from encoded
+	req2, err := Decode("openai", encoded)
+	if err != nil {
+		t.Fatalf("Second Decode failed: %v", err)
+	}
+
+	// Verify key fields
+	if req2.Model != "gpt-4o" {
+		t.Errorf("Round-trip Model = %q, want %q", req2.Model, "gpt-4o")
+	}
+	if req2.System != "You are helpful" {
+		t.Errorf("Round-trip System = %q, want %q", req2.System, "You are helpful")
+	}
+	if len(req2.Messages) != 4 {
+		t.Errorf("Round-trip Messages count = %d, want 4", len(req2.Messages))
+	}
+	if len(req2.Tools) != 1 {
+		t.Errorf("Round-trip Tools count = %d, want 1", len(req2.Tools))
+	}
+	if req2.Tools[0].Name != "write_file" {
+		t.Errorf("Round-trip Tool[0].Name = %q", req2.Tools[0].Name)
+	}
+
+	// Verify encoded JSON is valid
+	var js map[string]interface{}
+	if err := json.Unmarshal(encoded, &js); err != nil {
+		t.Fatalf("Encoded output invalid JSON: %v", err)
+	}
+}
+
+func TestAnthropicRoundTrip(t *testing.T) {
+	raw := []byte(`{
+		"model": "claude-3-opus-20240229",
+		"system": "You are helpful",
+		"messages": [
+			{"role": "user", "content": "Hello"}
+		],
+		"tools": [
+			{
+				"name": "write_file",
+				"input_schema": {
+					"type": "object",
+					"properties": {
+						"path": { "type": "string" }
+					},
+					"required": ["path"]
+				}
+			}
+		],
+		"max_tokens": 1000,
+		"temperature": 0.7
+	}`)
+
+	req, err := Decode("anthropic", raw)
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+
+	// Verify model
+	if req.Model != "claude-3-opus-20240229" {
+		t.Errorf("Model = %q, want %q", req.Model, "claude-3-opus-20240229")
+	}
+
+	// Verify system
+	if req.System != "You are helpful" {
+		t.Errorf("System = %q, want %q", req.System, "You are helpful")
+	}
+
+	// Verify messages
+	if len(req.Messages) != 1 {
+		t.Fatalf("Messages count = %d, want 1", len(req.Messages))
+	}
+	if req.Messages[0].Role != "user" || req.Messages[0].Content != "Hello" {
+		t.Errorf("Message[0] = %+v", req.Messages[0])
+	}
+
+	// Verify tools
+	if len(req.Tools) != 1 {
+		t.Fatalf("Tools count = %d, want 1", len(req.Tools))
+	}
+	if req.Tools[0].Name != "write_file" {
+		t.Errorf("Tool[0].Name = %q, want %q", req.Tools[0].Name, "write_file")
+	}
+	var schema map[string]interface{}
+	if err := json.Unmarshal(req.Tools[0].Schema, &schema); err != nil {
+		t.Fatalf("Tool.Schema invalid JSON: %v", err)
+	}
+	if schema["type"] != "object" {
+		t.Errorf("Schema type = %v, want object", schema["type"])
+	}
+	if len(req.Tools[0].Raw) == 0 {
+		t.Errorf("Tool.Raw is empty")
+	}
+
+	// Verify params
+	paramMap := make(map[string]json.RawMessage)
+	for _, p := range req.Params {
+		paramMap[p.Key] = p.Value
+	}
+	if string(paramMap["max_tokens"]) != "1000" {
+		t.Errorf("Params[max_tokens] = %s, want 1000", string(paramMap["max_tokens"]))
+	}
+	if string(paramMap["temperature"]) != "0.7" {
+		t.Errorf("Params[temperature] = %s, want 0.7", string(paramMap["temperature"]))
+	}
+
+	// --- Encode round trip ---
+	encoded, err := Encode(req)
+	if err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+
+	req2, err := Decode("anthropic", encoded)
+	if err != nil {
+		t.Fatalf("Second Decode failed: %v", err)
+	}
+
+	if req2.Model != "claude-3-opus-20240229" {
+		t.Errorf("Round-trip Model = %q", req2.Model)
+	}
+	if req2.System != "You are helpful" {
+		t.Errorf("Round-trip System = %q", req2.System)
+	}
+	if len(req2.Tools) != 1 {
+		t.Errorf("Round-trip Tools = %d", len(req2.Tools))
+	}
+
+	// Verify encoded JSON is valid
+	var js map[string]interface{}
+	if err := json.Unmarshal(encoded, &js); err != nil {
+		t.Fatalf("Encoded output invalid JSON: %v", err)
+	}
+}
+
+func TestOpenAISystemMessageExtraction(t *testing.T) {
+	raw := []byte(`{
+		"model": "gpt-4",
+		"messages": [
+			{"role": "system", "content": "Be concise."},
+			{"role": "user", "content": "Explain gravity"}
+		]
+	}`)
+
+	req, err := Decode("openai", raw)
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+
+	if req.System != "Be concise." {
+		t.Errorf("System = %q, want %q", req.System, "Be concise.")
+	}
+}
+
+func TestMultipleSystemMessages(t *testing.T) {
+	raw := []byte(`{
+		"model": "gpt-4",
+		"messages": [
+			{"role": "system", "content": "First system."},
+			{"role": "system", "content": "Second system."},
+			{"role": "user", "content": "Hi"}
+		]
+	}`)
+
+	req, err := Decode("openai", raw)
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+
+	if req.System != "First system.\nSecond system." {
+		t.Errorf("System = %q, want joined with newline", req.System)
+	}
+}
+
+func TestToolDefinitionsPreserved(t *testing.T) {
+	raw := []byte(`{
+		"model": "gpt-4",
+		"messages": [{"role": "user", "content": "Hi"}],
+		"tools": [
+			{
+				"type": "function",
+				"function": {
+					"name": "read_file",
+					"description": "Read a file",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"path": { "type": "string" }
+						},
+						"required": ["path"]
+					}
+				}
+			},
+			{
+				"type": "function",
+				"function": {
+					"name": "list_dir",
+					"description": "List directory",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"dir": { "type": "string" }
+						},
+						"required": ["dir"]
+					}
+				}
+			}
+		]
+	}`)
+
+	req, err := Decode("openai", raw)
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+
+	if len(req.Tools) != 2 {
+		t.Fatalf("Tools = %d, want 2", len(req.Tools))
+	}
+
+	if req.Tools[0].Name != "read_file" {
+		t.Errorf("Tool[0].Name = %q", req.Tools[0].Name)
+	}
+	if req.Tools[1].Name != "list_dir" {
+		t.Errorf("Tool[1].Name = %q", req.Tools[1].Name)
+	}
+
+	// Check Raw populated for both
+	if len(req.Tools[0].Raw) == 0 {
+		t.Errorf("Tool[0].Raw is empty")
+	}
+	if len(req.Tools[1].Raw) == 0 {
+		t.Errorf("Tool[1].Raw is empty")
+	}
+
+	// Check Schema for both has "type": "object"
+	var s0, s1 map[string]interface{}
+	if err := json.Unmarshal(req.Tools[0].Schema, &s0); err != nil {
+		t.Errorf("Tool[0].Schema invalid: %v", err)
+	}
+	if err := json.Unmarshal(req.Tools[1].Schema, &s1); err != nil {
+		t.Errorf("Tool[1].Schema invalid: %v", err)
+	}
+	if s0["type"] != "object" {
+		t.Errorf("Tool[0].Schema.type = %v", s0["type"])
+	}
+	if s1["type"] != "object" {
+		t.Errorf("Tool[1].Schema.type = %v", s1["type"])
+	}
+}
+
+func TestAnthropicToolDefinitionsPreserved(t *testing.T) {
+	raw := []byte(`{
+		"model": "claude-3",
+		"messages": [{"role": "user", "content": "Hi"}],
+		"tools": [
+			{
+				"name": "search",
+				"description": "Search the web",
+				"input_schema": {
+					"type": "object",
+					"properties": {
+						"query": { "type": "string" }
+					},
+					"required": ["query"]
+				}
+			}
+		]
+	}`)
+
+	req, err := Decode("anthropic", raw)
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+
+	if len(req.Tools) != 1 {
+		t.Fatalf("Tools = %d, want 1", len(req.Tools))
+	}
+
+	if req.Tools[0].Name != "search" {
+		t.Errorf("Tool.Name = %q", req.Tools[0].Name)
+	}
+
+	var schema map[string]interface{}
+	if err := json.Unmarshal(req.Tools[0].Schema, &schema); err != nil {
+		t.Fatalf("Schema invalid: %v", err)
+	}
+	if schema["type"] != "object" {
+		t.Errorf("Schema.type = %v", schema["type"])
+	}
+	if len(req.Tools[0].Raw) == 0 {
+		t.Errorf("Tool.Raw is empty")
+	}
+}
+
+func TestParamsOrderPreserved(t *testing.T) {
+	raw := []byte(`{
+		"model": "gpt-4",
+		"messages": [{"role": "user", "content": "Hi"}],
+		"temperature": 0.5,
+		"max_tokens": 500,
+		"top_p": 0.9,
+		"frequency_penalty": 0.0
+	}`)
+
+	req, err := Decode("openai", raw)
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+
+	// Check that params are in input order
+	expectedKeys := []string{"temperature", "max_tokens", "top_p", "frequency_penalty"}
+	if len(req.Params) != len(expectedKeys) {
+		t.Fatalf("Params count = %d, want %d", len(req.Params), len(expectedKeys))
+	}
+	for i, p := range req.Params {
+		if p.Key != expectedKeys[i] {
+			t.Errorf("Params[%d].Key = %q, want %q", i, p.Key, expectedKeys[i])
+		}
+	}
+}
+
+func TestMissingOptionalFields(t *testing.T) {
+	raw := []byte(`{
+		"model": "gpt-4",
+		"messages": [{"role": "user", "content": "Hi"}]
+	}`)
+
+	req, err := Decode("openai", raw)
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+
+	if req.Model != "gpt-4" {
+		t.Errorf("Model = %q", req.Model)
+	}
+	if req.System != "" {
+		t.Errorf("System = %q, want empty", req.System)
+	}
+	if len(req.Tools) != 0 {
+		t.Errorf("Tools = %d, want 0", len(req.Tools))
+	}
+	if req.ToolChoice != nil {
+		t.Errorf("ToolChoice = %s, want nil", string(req.ToolChoice))
+	}
+	if len(req.Params) != 0 {
+		t.Errorf("Params = %d, want 0", len(req.Params))
+	}
+
+	// Encode and decode again
+	encoded, err := Encode(req)
+	if err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+
+	var js map[string]interface{}
+	if err := json.Unmarshal(encoded, &js); err != nil {
+		t.Fatalf("Encoded JSON invalid: %v", err)
+	}
+}
+
+func TestUnknownProvider(t *testing.T) {
+	_, err := Decode("unknown", []byte(`{"model": "x"}`))
+	if err == nil {
+		t.Fatal("Expected error for unknown provider")
+	}
+}
+
+func TestUnknownProviderEncode(t *testing.T) {
+	req := &types.Request{Provider: "unknown", Raw: []byte(`{}`)}
+	_, err := Encode(req)
+	if err == nil {
+		t.Fatal("Expected error for unknown provider")
+	}
+}
+
+func TestExtraFieldsPreserved(t *testing.T) {
+	raw := []byte(`{
+		"model": "gpt-4",
+		"messages": [{"role": "user", "content": "Hi"}],
+		"temperature": 0.5,
+		"seed": 42,
+		"user": "abc-123"
+	}`)
+
+	req, err := Decode("openai", raw)
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+
+	// seed and user should be in Params (temperature, seed, user are all extra fields beyond model/messages)
+	keys := make(map[string]bool)
+	for _, p := range req.Params {
+		keys[p.Key] = true
+	}
+	if !keys["seed"] {
+		t.Errorf("seed not in params")
+	}
+	if !keys["user"] {
+		t.Errorf("user not in params")
+	}
+}
+
+func TestOpenAIMultiContentMessages(t *testing.T) {
+	raw := []byte(`{
+		"model": "gpt-4",
+		"messages": [
+			{
+				"role": "user",
+				"content": [
+					{"type": "text", "text": "What's in this image?"},
+					{"type": "image_url", "image_url": {"url": "https://example.com/img.png"}}
+				]
+			}
+		]
+	}`)
+
+	req, err := Decode("openai", raw)
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+
+	if len(req.Messages) != 1 {
+		t.Fatalf("Messages = %d", len(req.Messages))
+	}
+
+	// content should be preserved as-is (json.RawMessage)
+	switch c := req.Messages[0].Content.(type) {
+	case json.RawMessage:
+		var items []interface{}
+		if err := json.Unmarshal(c, &items); err != nil {
+			t.Errorf("Content is not a JSON array: %v", err)
+		}
+		if len(items) != 2 {
+			t.Errorf("Content blocks = %d, want 2", len(items))
+		}
+	default:
+		t.Errorf("Content type = %T, want json.RawMessage", c)
+	}
+}
+
+func TestEmptyMessages(t *testing.T) {
+	raw := []byte(`{
+		"model": "gpt-4",
+		"messages": []
+	}`)
+
+	req, err := Decode("openai", raw)
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+
+	if len(req.Messages) != 0 {
+		t.Errorf("Messages = %d, want 0", len(req.Messages))
+	}
+	if req.System != "" {
+		t.Errorf("System = %q, want empty", req.System)
+	}
+}
