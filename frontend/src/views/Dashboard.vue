@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
 import type { Session, SessionDetail, DiffResult } from '../types';
-import { fetchSessions, fetchSessionDetail, fetchTurnDiff } from '../api/client';
+import { client } from '../api/client';
 import SessionList from '../components/SessionList.vue';
 import TurnTimeline from '../components/TurnTimeline.vue';
 import DiffViewer from '../components/DiffViewer.vue';
@@ -19,10 +19,13 @@ async function onSessionSelect(id: string) {
   selectedSessionId.value = id;
   selectedTurnNumber.value = 0;
   diff.value = null;
-  try {
-    sessionDetail.value = await fetchSessionDetail(id);
-  } catch {
+  const { data, error } = await client.GET('/api/sessions/{id}', {
+    params: { path: { id } },
+  });
+  if (error) {
     sessionDetail.value = null;
+  } else {
+    sessionDetail.value = data as SessionDetail;
   }
 }
 
@@ -30,20 +33,25 @@ async function onTurnSelect(turnNumber: number) {
   selectedTurnNumber.value = turnNumber;
   diff.value = null;
   loadingDiff.value = true;
-  try {
-    diff.value = await fetchTurnDiff(selectedSessionId.value, turnNumber);
-  } catch {
+  const turnId = `${selectedSessionId.value}_${turnNumber}`;
+  const { data, error } = await client.GET('/api/turns/{id}/diff', {
+    params: { path: { id: turnId } },
+  });
+  if (error) {
     diff.value = null;
-  } finally {
-    loadingDiff.value = false;
+  } else {
+    diff.value = data as DiffResult;
   }
+  loadingDiff.value = false;
 }
 
 onMounted(async () => {
-  try {
-    sessions.value = await fetchSessions();
-  } catch {
+  const { data, error } = await client.GET('/api/sessions');
+  if (error) {
     sessions.value = [];
+  } else {
+    const sessionsMap = data as Record<string, Session[]> | undefined;
+    sessions.value = sessionsMap?.sessions || [];
   }
 });
 </script>
