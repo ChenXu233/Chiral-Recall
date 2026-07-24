@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChenXu233/Chiral-Recall/internalrnal/cache"
-	"github.com/ChenXu233/Chiral-Recall/internalrnal/storage"
-	"github.com/ChenXu233/Chiral-Recall/internalrnal/types"
+	"github.com/ChenXu233/Chiral-Recall/internal/cache"
+	"github.com/ChenXu233/Chiral-Recall/internal/storage"
+	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
 // ---------------------------------------------------------------------------
