@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chiral-recall/chiral-recall/internal/attrib"
-	"github.com/chiral-recall/chiral-recall/internal/cache"
-	"github.com/chiral-recall/chiral-recall/internal/optimizer"
-	"github.com/chiral-recall/chiral-recall/internal/storage"
-	"github.com/chiral-recall/chiral-recall/internal/types"
+	"github.com/ChenXu233/Chiral-Recall/internal/attrib"
+	"github.com/ChenXu233/Chiral-Recall/internal/cache"
+	"github.com/ChenXu233/Chiral-Recall/internal/optimizer"
+	"github.com/ChenXu233/Chiral-Recall/internal/storage"
+	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
 func TestProxyPipeline_NonStreaming(t *testing.T) {
@@ -305,16 +305,22 @@ func TestNewHandler(t *testing.T) {
 	}
 }
 
-func TestSerializeForCache(t *testing.T) {
+func TestSimulatedCacheHit(t *testing.T) {
+	// Simulated cache hit now uses LCP matching on canonical serialization,
+	// matching the attribution engine's logic. With an empty tree, any
+	// request should report simulatedHit = false (matchLen < threshold).
 	req := &types.Request{
 		Provider: "openai",
 		Model:    "gpt-4o",
 		System:   "Be helpful",
+		Messages: []types.Message{{Role: "user", Content: "hi"}},
 	}
-	key := serializeForCache(req)
-	expected := "openai::gpt-4o::Be helpful"
-	if key != expected {
-		t.Errorf("expected %q, got %q", expected, key)
+	simKey := attrib.SerializeRequestCanonical(req)
+	tree := cache.New()
+	_, matchLen := tree.LCP(simKey)
+	simulatedHit := matchLen >= attrib.DefaultThreshold
+	if simulatedHit {
+		t.Errorf("empty tree should not produce simulated hit")
 	}
 }
 
@@ -444,7 +450,6 @@ func TestProxyPipeline_CreatesSession(t *testing.T) {
 	}
 }
 
-
 // TestMultiTurnSession verifies that multiple turns within the same session
 // are accumulated correctly: each turn is persisted, turn numbers increment,
 // and blobs are saved for every turn.
@@ -570,7 +575,6 @@ func TestMultiTurnSession(t *testing.T) {
 		}
 	}
 }
-
 
 func TestProxyPipeline_Streaming(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

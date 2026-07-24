@@ -106,18 +106,19 @@ LLM 提示词缓存的工作原理：从提示词开头开始的连续 Token 序
 
 **归属流程（三阶段）**：
 
-**第一阶段：LCP 快速匹配（硬过滤）**
+**第一阶段：LCP 快速匹配（候选过滤）**
 
-在 Radix Tree 中查找当前请求序列化字符串 S 的最长公共前缀。
+在 Radix Tree 中查找当前请求序列化字符串 S 的最长公共前缀，收集所有匹配的候选 Session。
 
-- 如果 `match_length < 200` 字节 → 直接新建 Session（无足够共享上下文）
-- 如果 `match_length >= 200` 且该前缀下仅关联一个 Session → 直接归属
-- 如果 `match_length >= 200` 但关联了多个 Session → 进入第二阶段
+- 如果无任何候选 → 直接新建 Session（无共享上下文）
+- 如果仅有一个候选 → 直接归属
+- 如果有多个候选 → 进入第二阶段
 
 **第二阶段：剔除最新 prompt 后的内容集哈希匹配**
 
 将 S 解析为结构化对象，提取稳定内容集（**剔除最新一条 user 消息后**）：
 
+- `model` 的哈希
 - `system` 内容的哈希
 - `messages` 中**除最后一条 user 外**的历史消息哈希集合（忽略顺序）
 - `tools` 集合的哈希（按 name + schema，忽略顺序）
@@ -125,9 +126,9 @@ LLM 提示词缓存的工作原理：从提示词开头开始的连续 Token 序
 
 对候选 Session 的上一个请求做同样提取，比对：
 
-- 三项**全部匹配** → 直接归属
-- **两项匹配、一项不匹配** → 进入第三阶段（定位到具体不匹配的段）
-- 少于两项匹配 → 排除该候选
+- 所有项**全部匹配** → 直接归属
+- **仅一项不匹配** → 进入第三阶段（定位到具体不匹配的段）
+- 多于一项不匹配 → 排除该候选
 
 **第三阶段：局部段级别的 n-gram 相似度判定**
 
@@ -152,11 +153,11 @@ LLM 提示词缓存的工作原理：从提示词开头开始的连续 Token 序
 
 | 场景 | LCP | 内容集匹配（剔除新 prompt） | n-gram | 归属结果 |
 |------|-----|---------------------------|--------|---------|
-| 正常同一会话，新 user 消息 | 长（共享 system+tools+历史） | 三项全匹配 | 跳过 | 同一 Session |
-| 工具顺序变化 | 长 | 三项全匹配 | 跳过 | 同一 Session |
-| 时间戳变化 | 长 | 两项匹配（仅 content 不匹配） | ≥80% | 同一 Session |
-| 切换模型 | 短（model 在前缀中） | 不适用 | <80% | 新建 Session |
-| 完全不同的会话 | 短（<200） | 排除 | 排除 | 新建 Session |
+| 正常同一会话，新 user 消息 | 有候选 | 三项全匹配 | 跳过 | 同一 Session |
+| 工具顺序变化 | 有候选 | 三项全匹配 | 跳过 | 同一 Session |
+| 时间戳变化 | 有候选 | 两项匹配（仅 content 不匹配） | ≥80% | 同一 Session |
+| 切换模型 | 无候选 | 不适用 | 不适用 | 新建 Session |
+| 完全不同的会话 | 无候选 | 不适用 | 不适用 | 新建 Session |
 
 #### 3.5 Diff 引擎（基于 Git diff）——归属与 Diff 分离
 
@@ -223,8 +224,8 @@ LLM 提示词缓存的工作原理：从提示词开头开始的连续 Token 序
    将当前请求与基准请求进行逐条对比，识别出**变化的部分**。
 
    **优化操作**：
-   - **保留原始 content 完全不变**
-   - **将变化部分作为一条新的 user message 追加到 messages 数组末尾**
+   - **用基准请求的消息恢复前缀**（上游缓存的是基准的字节）
+   - **将当前请求中变化或新增的消息追加到 messages 数组末尾**
 
    示例：
    ```
@@ -240,14 +241,18 @@ LLM 提示词缓存的工作原理：从提示词开头开始的连续 Token 序
 
    优化后：
    messages: [
-     {role: "user", content: "今天是2026-07-24，请帮我写代码"},
-     {role: "user", content: "[dynamic: 今天是2026-07-24]"}
+     {role: "user", content: "今天是2026-07-23，请帮我写代码"},  ← 恢复基准前缀
+     {role: "user", content: "今天是2026-07-24，请帮我写代码"}   ← 变化追加到末尾
    ]
    ```
+
+   **原理**：上游缓存匹配的是基准请求的字节前缀。如果变化消息留在原位，前缀被破坏，上游仍然 MISS。用基准内容恢复前缀后，上游前缀匹配成功 → HIT，模型在末尾看到最新内容。
 
 4. **优化记录保存**  
    - 每个 Turn 同时存储 `raw_request` 和 `optimized_request`
    - Dashboard 中并排展示优化前后的对比（Git diff）
+
+**局限**：优化器不修改 `system` 字段。当 `system` 变更导致上游缓存失效后，在新的 `system` 前缀被上游缓存之前，优化器无法恢复命中率。这是预期行为——`system` 是会话级别的稳定上下文，不应频繁变更。
 
 **降级策略**：如果 Session 尚无命中记录，则使用通用确定性排序（按 `name` 排序 `tools`、固定顶层字段顺序）作为降级方案。
 
@@ -390,7 +395,7 @@ Chiral-Recall 收集 Session 数据
 
 ```bash
 docker run -d \
-  -p 9000:9000 \
+  -p 9881:9881 \
   -v ./data:/data \
   -e PROVIDER=openai \
   -e UPSTREAM_URL=https://api.openai.com/v1 \
@@ -419,15 +424,15 @@ docker run -d \
 
 ```python
 # OpenAI
-client = OpenAI(base_url="http://localhost:9000")
+client = OpenAI(base_url="http://localhost:9881")
 
 # Anthropic  
-client = Anthropic(base_url="http://localhost:9000")
+client = Anthropic(base_url="http://localhost:9881")
 ```
 
 #### Dashboard 访问
 
-浏览器打开 `http://localhost:9000/dashboard`
+浏览器打开 `http://localhost:9881/dashboard`
 
 
 ### 八、与现有方案的对比

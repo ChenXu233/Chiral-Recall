@@ -3,7 +3,7 @@ package storage
 import (
 	"testing"
 
-	"github.com/chiral-recall/chiral-recall/internal/types"
+	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
 func TestCreateAndQuerySession(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/chiral-recall/chiral-recall/internal/types"
+	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
 // Optimizer restructures requests to maximize upstream cache hits.
@@ -126,26 +126,35 @@ func copyMessages(msgs []types.Message) []types.Message {
 	return out
 }
 
-// appendChangedMessages compares current messages against baseline messages and
-// appends any messages that differ at the same position.
+// appendChangedMessages restores the baseline message prefix (what upstream
+// has cached) and appends any messages that differ or are new in current.
+// This preserves the upstream cache prefix while delivering the latest content.
 func (o *Optimizer) appendChangedMessages(current, baseline []types.Message) []types.Message {
 	if len(baseline) == 0 {
 		return current
 	}
 
-	result := copyMessages(current)
-	minLen := len(current)
-	if len(baseline) < minLen {
-		minLen = len(baseline)
+	// Use baseline messages as prefix to restore upstream cache hit.
+	// Cap at current's length — never send messages the user removed.
+	prefixLen := len(baseline)
+	if len(current) < prefixLen {
+		prefixLen = len(current)
 	}
+	result := copyMessages(baseline[:prefixLen])
 
-	for i := 0; i < minLen; i++ {
+	// For positions where current differs from baseline, append current's content.
+	for i := range prefixLen {
 		if !messagesEqual(current[i], baseline[i]) {
 			result = append(result, types.Message{
-				Role:    "user",
+				Role:    current[i].Role,
 				Content: current[i].Content,
 			})
 		}
+	}
+
+	// Append extra messages in current beyond baseline's length.
+	for i := range len(current) - prefixLen {
+		result = append(result, current[prefixLen+i])
 	}
 
 	return result

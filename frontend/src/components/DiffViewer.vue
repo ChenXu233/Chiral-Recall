@@ -15,7 +15,24 @@ defineProps<{
 
     <div v-else-if="diff" class="diff-content">
       <div class="diff-header">
-        <span class="diff-type-badge">{{ diff.diff_type }}</span>
+        <div class="diff-header-left">
+          <span class="diff-type-badge">{{ diff.diff_type }}</span>
+          <span
+            v-if="diff.optimizable === true"
+            class="opt-badge opt-yes"
+            title="This MISS type can be fixed by the optimizer"
+          >可优化</span>
+          <span
+            v-else-if="diff.optimizable === false"
+            class="opt-badge opt-no"
+            title="This MISS type cannot be auto-optimized"
+          >不可优化</span>
+          <span
+            v-if="diff.diff_type === 'unknown'"
+            class="opt-badge opt-unknown"
+            title="Unclassified MISS — consider adding a new optimization rule"
+          >未分类</span>
+        </div>
         <span class="diff-stats">
           <span class="stat insertion">+{{ diff.stats.insertions }}</span>
           <span class="stat deletion">-{{ diff.stats.deletions }}</span>
@@ -76,6 +93,12 @@ defineProps<{
   border-bottom: 1px solid #30363d;
 }
 
+.diff-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .diff-type-badge {
   font-size: 12px;
   font-weight: 600;
@@ -84,6 +107,28 @@ defineProps<{
   background: #1f6feb33;
   color: #58a6ff;
   font-family: monospace;
+}
+
+.opt-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+
+.opt-yes {
+  background: #23863633;
+  color: #3fb950;
+}
+
+.opt-no {
+  background: #da363333;
+  color: #f85149;
+}
+
+.opt-unknown {
+  background: #d2992233;
+  color: #d29922;
 }
 
 .diff-stats {

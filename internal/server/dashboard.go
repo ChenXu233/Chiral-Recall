@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/chiral-recall/chiral-recall/internal/diff"
-	"github.com/chiral-recall/chiral-recall/internal/storage"
+	"github.com/ChenXu233/Chiral-Recall/internal/diff"
+	"github.com/ChenXu233/Chiral-Recall/internal/storage"
 )
 
 // Dashboard provides the cache-miss diagnostics Web UI API.
@@ -28,6 +28,8 @@ func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
 		d.handleListSessions(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/"):
 		d.handleSessionDetail(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/optimized-diff"):
+		d.handleOptimizedDiff(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/turns/"):
 		d.handleTurnDiff(w, r)
 	default:
@@ -86,6 +88,7 @@ func (d *Dashboard) handleSessionDetail(w http.ResponseWriter, r *http.Request) 
 		"turns":   turns,
 	})
 }
+
 // handleTurnDiff godoc
 // @Summary Get turn diff
 // @Description Get diff between consecutive turns
@@ -137,6 +140,50 @@ func (d *Dashboard) handleTurnDiff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result := diff.GenerateDiff(prevBlob, currBlob)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(result)
+}
+
+// handleOptimizedDiff returns the diff between raw and optimized request bodies
+// for a given turn. If no optimization was applied, returns a null diff.
+func (d *Dashboard) handleOptimizedDiff(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/api/turns/")
+	turnID := strings.TrimSuffix(path, "/optimized-diff")
+	if turnID == "" {
+		http.Error(w, "invalid turn id", http.StatusBadRequest)
+		return
+	}
+
+	parts := strings.Split(turnID, "_")
+	if len(parts) < 2 {
+		http.Error(w, "invalid turn id", http.StatusBadRequest)
+		return
+	}
+
+	turnNum, err := strconv.Atoi(parts[len(parts)-1])
+	if err != nil {
+		http.Error(w, "invalid turn number", http.StatusBadRequest)
+		return
+	}
+	sessionID := strings.Join(parts[:len(parts)-1], "_")
+
+	rawBlob, err := d.blobs.Load(sessionID, turnNum, "raw")
+	if err != nil {
+		http.Error(w, "raw blob not found", http.StatusNotFound)
+		return
+	}
+
+	optBlob, err := d.blobs.Load(sessionID, turnNum, "optimized")
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"diff":    nil,
+			"message": "no optimization applied",
+		})
+		return
+	}
+
+	result := diff.GenerateDiff(rawBlob, optBlob)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
 }

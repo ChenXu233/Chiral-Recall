@@ -8,21 +8,22 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chiral-recall/chiral-recall/internal/cache"
-	"github.com/chiral-recall/chiral-recall/internal/storage"
-	"github.com/chiral-recall/chiral-recall/internal/types"
+	"github.com/ChenXu233/Chiral-Recall/internal/cache"
+	"github.com/ChenXu233/Chiral-Recall/internal/storage"
+	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
 // ContentSet holds stable-content hashes for a request, used for Stage 2
 // multi-candidate discrimination.
 type ContentSet struct {
+	ModelHash    string // SHA256 of model
 	SystemHash   string // SHA256 of system content
 	MessagesHash string // multiset hash of historical messages' content
 	ToolsHash    string // multiset hash of tool name->schema pairs
 }
 
-// defaultThreshold is the minimum LCP match length for Stage 1 attribution.
-const defaultThreshold = 200
+// DefaultThreshold is the minimum LCP match length for Stage 1 attribution.
+const DefaultThreshold = 200
 
 // defaultSimilarity is the minimum Jaccard similarity for Stage 3 n-gram attribution.
 const defaultSimilarity = 0.80
@@ -40,7 +41,7 @@ func New(tree *cache.RadixTree, blobs *storage.BlobStore) *Attributor {
 	return &Attributor{
 		tree:       tree,
 		blobs:      blobs,
-		threshold:  defaultThreshold,
+		threshold:  DefaultThreshold,
 		similarity: defaultSimilarity,
 	}
 }
@@ -49,21 +50,16 @@ func New(tree *cache.RadixTree, blobs *storage.BlobStore) *Attributor {
 // Returns the session ID, the expected turn number, whether it's a new session,
 // a diff type annotation (empty unless Stage 3 matched), and any error.
 func (a *Attributor) Attribute(req *types.Request) (sessionID string, turnNumber int, isNew bool, diffType string, err error) {
-	key := serializeRequestCanonical(req)
-	candidates, matchLen := a.tree.LCP(key)
+	key := SerializeRequestCanonical(req)
+	candidates, _ := a.tree.LCP(key)
 
-	// Stage 1: hard LCP filter
-	if matchLen < a.threshold {
+	if len(candidates) == 0 {
 		return a.createNewSession(key, req)
 	}
 
-	if len(candidates) == 1 {
-		// Single candidate passed LCP — attribute directly.
-		c := candidates[0]
-		return a.attributeTo(key, req, c.SessionID, c.TurnNumber+1, "")
-	}
-
-	// Stage 2: content-set hash comparison
+	// Stage 2: content-set hash comparison (run for ALL candidates,
+	// including single, to filter out unrelated requests that share
+	// a short JSON prefix).
 	currSet := extractCurrentContentSet(req)
 
 	for _, c := range candidates {
@@ -110,9 +106,9 @@ type canonicalReq struct {
 	Params     []types.Param   `json:"params"`
 }
 
-// serializeRequestCanonical produces a deterministic byte representation of a
+// SerializeRequestCanonical produces a deterministic byte representation of a
 // request for prefix matching in the radix tree. Field order is fixed.
-func serializeRequestCanonical(req *types.Request) []byte {
+func SerializeRequestCanonical(req *types.Request) []byte {
 	cr := canonicalReq{
 		Provider:   req.Provider,
 		Model:      req.Model,
@@ -134,6 +130,7 @@ func serializeRequestCanonical(req *types.Request) []byte {
 // request. The last user message is excluded because it is the new prompt.
 func extractCurrentContentSet(req *types.Request) ContentSet {
 	return ContentSet{
+		ModelHash:    hashString(req.Model),
 		SystemHash:   hashString(req.System),
 		MessagesHash: hashMessages(req.Messages, true),
 		ToolsHash:    hashTools(req.Tools),
@@ -145,6 +142,7 @@ func extractCurrentContentSet(req *types.Request) ContentSet {
 // history the current turn builds on.
 func extractPreviousContentSet(req *types.Request) ContentSet {
 	return ContentSet{
+		ModelHash:    hashString(req.Model),
 		SystemHash:   hashString(req.System),
 		MessagesHash: hashMessages(req.Messages, false),
 		ToolsHash:    hashTools(req.Tools),
@@ -242,6 +240,9 @@ func hashTools(tools []types.Tool) string {
 // compareContentSets compares two content sets and returns whether all three
 // fields match, and which field(s) (by name) mismatch.
 func compareContentSets(a, b ContentSet) (allMatch bool, mismatchedFields []string) {
+	if a.ModelHash != b.ModelHash {
+		mismatchedFields = append(mismatchedFields, "model")
+	}
 	if a.SystemHash != b.SystemHash {
 		mismatchedFields = append(mismatchedFields, "system")
 	}
@@ -262,6 +263,8 @@ func compareContentSets(a, b ContentSet) (allMatch bool, mismatchedFields []stri
 // Called only for the single mismatched field identified in Stage 2.
 func extractSegment(field string, req *types.Request) string {
 	switch field {
+	case "model":
+		return req.Model
 	case "system":
 		return req.System
 	case "messages":

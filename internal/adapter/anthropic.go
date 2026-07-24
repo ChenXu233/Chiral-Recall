@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/chiral-recall/chiral-recall/internal/types"
+	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
 func decodeAnthropic(raw []byte) (*types.Request, error) {
@@ -189,7 +189,7 @@ func encodeAnthropicTools(tools []types.Tool) ([]map[string]interface{}, error) 
 	result := make([]map[string]interface{}, 0, len(tools))
 	for _, t := range tools {
 		toolObj := map[string]interface{}{
-			"name": t.Name,
+			"name":         t.Name,
 			"input_schema": json.RawMessage(t.Schema),
 		}
 		result = append(result, toolObj)

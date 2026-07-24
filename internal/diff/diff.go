@@ -28,10 +28,11 @@ const (
 
 // DiffResult holds the output of a diff computation.
 type DiffResult struct {
-	DiffType string   `json:"diff_type"`
-	Hunks    []string `json:"hunks"`
-	Raw      string   `json:"raw"`
-	Stats    DiffStats    `json:"stats"`
+	DiffType    string    `json:"diff_type"`
+	Hunks       []string  `json:"hunks"`
+	Raw         string    `json:"raw"`
+	Stats       DiffStats `json:"stats"`
+	Optimizable *bool     `json:"optimizable,omitempty"` // nil=N/A, true=optimizer can fix, false=unoptimizable
 }
 
 // DiffStats counts change lines.
@@ -79,6 +80,7 @@ func GenerateDiff(prev, curr []byte) *DiffResult {
 	if prevStr == currStr {
 		result.DiffType = TypeIdentical
 		result.Stats = stats
+		classifyOptimizable(result)
 		return result
 	}
 
@@ -88,6 +90,7 @@ func GenerateDiff(prev, curr []byte) *DiffResult {
 		result.Hunks = hunks
 		result.Raw = dmp.DiffPrettyText(diffs)
 		result.Stats = stats
+		classifyOptimizable(result)
 		return result
 	}
 
@@ -95,6 +98,7 @@ func GenerateDiff(prev, curr []byte) *DiffResult {
 	prevMap, currMap, parseErr := parseMaps(prev, curr)
 	if parseErr != nil {
 		classifyNonJSON(result, diffs, hunks, stats, dmp, prevStr, currStr)
+		classifyOptimizable(result)
 		return result
 	}
 
@@ -104,6 +108,7 @@ func GenerateDiff(prev, curr []byte) *DiffResult {
 		result.Hunks = hunks
 		result.Raw = dmp.DiffPrettyText(diffs)
 		result.Stats = stats
+		classifyOptimizable(result)
 		return result
 	}
 
@@ -113,6 +118,7 @@ func GenerateDiff(prev, curr []byte) *DiffResult {
 		result.Hunks = hunks
 		result.Raw = dmp.DiffPrettyText(diffs)
 		result.Stats = stats
+		classifyOptimizable(result)
 		return result
 	}
 
@@ -123,6 +129,7 @@ func GenerateDiff(prev, curr []byte) *DiffResult {
 	result.Hunks = hunks
 	result.Raw = dmp.DiffPrettyText(diffs)
 	result.Stats = stats
+	classifyOptimizable(result)
 	return result
 }
 
@@ -617,4 +624,21 @@ func computeStats(diffs []diffmatchpatch.Diff) DiffStats {
 	}
 	s.Lines = s.Insertions + s.Deletions
 	return s
+}
+
+// classifyOptimizable sets the Optimizable field based on DiffType.
+// nil = not applicable (identical/hit), true = optimizer can fix, false = unoptimizable.
+func classifyOptimizable(result *DiffResult) {
+	switch result.DiffType {
+	case TypeIdentical:
+		result.Optimizable = nil // not a MISS
+	case TypeWhitespaceOnly, TypeStructureOrderChanged, TypeToolsOrderChanged,
+		TypeMessagesOrderChanged, TypeMessageContentChanged, TypeDynamicContent:
+		opt := true
+		result.Optimizable = &opt
+	case TypeToolsDefinitionChanged, TypeSystemPromptChanged, TypeModelChanged,
+		TypeParameterChanged, TypeUnknown:
+		opt := false
+		result.Optimizable = &opt
+	}
 }

@@ -17,7 +17,10 @@ const emit = defineEmits<{
       v-for="t in [...turns].reverse()"
       :key="t.turn_number"
       class="turn-item"
-      :class="{ selected: t.turn_number === selectedTurn }"
+      :class="{
+        selected: t.turn_number === selectedTurn,
+        'optimizable-miss': !t.cache_hit && isOptimizable(t.diff_type),
+      }"
       @click="emit('select', t.turn_number)"
     >
       <div class="turn-header">
@@ -28,14 +31,33 @@ const emit = defineEmits<{
         >
           {{ t.cache_hit ? 'HIT' : 'MISS' }}
         </span>
+        <span
+          class="sim-badge"
+          :class="t.simulated_hit ? 'sim-hit' : 'sim-miss'"
+        >
+          SIM:{{ t.simulated_hit ? 'HIT' : 'MISS' }}
+        </span>
       </div>
-      <div class="turn-diff-type">{{ t.diff_type }}</div>
+      <div class="turn-diff-type">{{ t.diff_type || '—' }}</div>
     </div>
     <div v-if="turns.length === 0" class="empty">
       No turns recorded
     </div>
   </div>
 </template>
+
+<script lang="ts">
+function isOptimizable(diffType: string): boolean {
+  return [
+    'whitespace_only',
+    'structure_order_changed',
+    'tools_order_changed',
+    'messages_order_changed',
+    'message_content_changed',
+    'dynamic_content',
+  ].includes(diffType);
+}
+</script>
 
 <style scoped>
 .timeline {
@@ -59,6 +81,10 @@ const emit = defineEmits<{
 
 .turn-item.selected {
   border-color: #58a6ff;
+}
+
+.turn-item.optimizable-miss {
+  border-color: #d29922;
 }
 
 .turn-header {
@@ -91,6 +117,24 @@ const emit = defineEmits<{
 .cache-badge.miss {
   background: #da3633;
   color: #ffffff;
+}
+
+.sim-badge {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 2px;
+  letter-spacing: 0.3px;
+}
+
+.sim-hit {
+  background: #23863633;
+  color: #3fb950;
+}
+
+.sim-miss {
+  background: #da363333;
+  color: #f85149;
 }
 
 .turn-diff-type {

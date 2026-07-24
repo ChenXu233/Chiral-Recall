@@ -1,4 +1,4 @@
-module github.com/chiral-recall/chiral-recall
+module github.com/ChenXu233/Chiral-Recall
 
 go 1.25.0
 

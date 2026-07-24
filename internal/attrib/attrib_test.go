@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chiral-recall/chiral-recall/internal/cache"
-	"github.com/chiral-recall/chiral-recall/internal/storage"
-	"github.com/chiral-recall/chiral-recall/internal/types"
+	"github.com/ChenXu233/Chiral-Recall/internalrnal/cache"
+	"github.com/ChenXu233/Chiral-Recall/internalrnal/storage"
+	"github.com/ChenXu233/Chiral-Recall/internalrnal/types"
 )
 
 // ---------------------------------------------------------------------------
@@ -30,7 +30,7 @@ func setupTestAttributor(t *testing.T) (*Attributor, *cache.RadixTree, *storage.
 func insertTestTurn(t *testing.T, tree *cache.RadixTree, blobs *storage.BlobStore, req *types.Request, sessID string, turnNum int) {
 	t.Helper()
 
-	key := serializeRequestCanonical(req)
+	key := SerializeRequestCanonical(req)
 	tree.Insert(key, sessID, turnNum, time.Now())
 
 	data, err := json.Marshal(req)
@@ -582,8 +582,8 @@ func TestSerializeRequestCanonical_Deterministic(t *testing.T) {
 		},
 	}
 
-	b1 := serializeRequestCanonical(req)
-	b2 := serializeRequestCanonical(req)
+	b1 := SerializeRequestCanonical(req)
+	b2 := SerializeRequestCanonical(req)
 
 	if string(b1) != string(b2) {
 		t.Errorf("canonical serialization not deterministic")

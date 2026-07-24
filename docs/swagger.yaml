@@ -41,7 +41,7 @@ definitions:
       updated_at:
         type: string
     type: object
-host: localhost:9000
+host: localhost:9881
 info:
   contact: {}
   description: Cache miss diagnostics proxy API

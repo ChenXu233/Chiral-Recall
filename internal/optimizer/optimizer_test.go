@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/chiral-recall/chiral-recall/internal/types"
+	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
 // Test 1: Structure mapping — field order matches baseline
@@ -52,9 +52,9 @@ func TestOptimizerStructureMapping(t *testing.T) {
 // Test 2: Cold-start fallback — deterministic ordering
 func TestColdStartOrdering(t *testing.T) {
 	req := &types.Request{
-		Model: "gpt-4",
+		Model:    "gpt-4",
 		Messages: []types.Message{{Role: "user", Content: "Hello"}},
-		System: "Be helpful",
+		System:   "Be helpful",
 		Params: []types.Param{
 			{Key: "temperature", Value: json.RawMessage(`0.7`)},
 		},
@@ -91,11 +91,14 @@ func TestDynamicContentAppend(t *testing.T) {
 	opt := New()
 	result := opt.Optimize(current, baseline)
 
-	// Original message preserved, new user message appended
+	// Baseline prefix restored (upstream cache hit), current's changed content appended
 	if len(result.Messages) != 2 {
 		t.Fatalf("expected 2 messages, got %d", len(result.Messages))
 	}
-	if result.Messages[0].Content != "Today is 2026-07-24, help me" {
-		t.Fatal("original message content changed")
+	if result.Messages[0].Content != "Today is 2026-07-23, help me" {
+		t.Fatalf("expected baseline content restored at [0], got %v", result.Messages[0].Content)
+	}
+	if result.Messages[1].Content != "Today is 2026-07-24, help me" {
+		t.Fatalf("expected current content appended at [1], got %v", result.Messages[1].Content)
 	}
 }

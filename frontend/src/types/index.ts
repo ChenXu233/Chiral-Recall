@@ -33,6 +33,7 @@ export interface DiffResult {
     deletions: number;
     lines: number;
   };
+  optimizable?: boolean | null;
 }
 
 export interface SessionDetail {

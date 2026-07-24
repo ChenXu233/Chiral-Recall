@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chiral-recall/chiral-recall/internal/adapter"
-	"github.com/chiral-recall/chiral-recall/internal/attrib"
-	"github.com/chiral-recall/chiral-recall/internal/cache"
-	"github.com/chiral-recall/chiral-recall/internal/diff"
-	"github.com/chiral-recall/chiral-recall/internal/optimizer"
-	"github.com/chiral-recall/chiral-recall/internal/storage"
-	"github.com/chiral-recall/chiral-recall/internal/types"
+	"github.com/ChenXu233/Chiral-Recall/internal/adapter"
+	"github.com/ChenXu233/Chiral-Recall/internal/attrib"
+	"github.com/ChenXu233/Chiral-Recall/internal/cache"
+	"github.com/ChenXu233/Chiral-Recall/internal/diff"
+	"github.com/ChenXu233/Chiral-Recall/internal/optimizer"
+	"github.com/ChenXu233/Chiral-Recall/internal/storage"
+	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
 // Proxy is the core request pipeline orchestrator. It decodes incoming requests,
@@ -118,18 +118,19 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 5. Simulate cache (LCP match by exact key)
-	key := serializeForCache(req)
-	_, _, simulatedHit := p.tree.Lookup([]byte(key))
+	// 5. Simulate cache (LCP match by canonical key, same as attribution)
+	simKey := attrib.SerializeRequestCanonical(req)
+	_, simMatchLen := p.tree.LCP(simKey)
+	simulatedHit := simMatchLen >= attrib.DefaultThreshold
 
 	// 6. If optimizer enabled: generate optimized request
 	var optimizedReq *types.Request
 	if p.config.EnableOptimizer {
 		turns, _ := p.sqlite.GetSessionTurns(sessionID)
 		var baseline *types.Request
-		for _, turn := range turns {
-			if turn.CacheHit != nil && *turn.CacheHit {
-				blobData, err := p.blobs.Load(sessionID, turn.TurnNumber, "raw")
+		for i := len(turns) - 1; i >= 0; i-- {
+			if turns[i].CacheHit != nil && *turns[i].CacheHit {
+				blobData, err := p.blobs.Load(sessionID, turns[i].TurnNumber, "raw")
 				if err == nil {
 					if decoded, err := adapter.Decode(provider, blobData); err == nil {
 						baseline = decoded
@@ -265,12 +266,6 @@ func (p *Proxy) backfillTurn(sessionID string, turnNumber int, rawBody, forwardB
 		// SQLite doesn't have an UpdateSession, but AppendTurn already
 		// increments turn_count. We update the turn and cache stats separately.
 	}
-}
-
-// serializeForCache produces a canonical string key for cache lookup.
-// Format: "provider::model::system"
-func serializeForCache(req *types.Request) string {
-	return req.Provider + "::" + req.Model + "::" + req.System
 }
 
 // parseCacheHit determines whether the upstream response indicates a cache hit

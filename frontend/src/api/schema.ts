@@ -61,6 +61,31 @@ export interface paths {
       };
     };
   };
+  "/api/turns/{id}/optimized-diff": {
+    /** Get diff between raw and optimized request */
+    get: {
+      parameters: {
+        path: {
+          /** Turn ID (format: sessionID_turnNumber) */
+          id: string;
+        };
+      };
+      responses: {
+        /** OK */
+        200: {
+          schema: definitions["diff.DiffResult"];
+        };
+        /** invalid turn id */
+        400: {
+          schema: string;
+        };
+        /** blob not found */
+        404: {
+          schema: string;
+        };
+      };
+    };
+  };
 }
 
 export interface definitions {
@@ -69,6 +94,7 @@ export interface definitions {
     hunks?: string[];
     raw?: string;
     stats?: definitions["diff.DiffStats"];
+    optimizable?: boolean | null;
   };
   "diff.DiffStats": {
     deletions?: number;

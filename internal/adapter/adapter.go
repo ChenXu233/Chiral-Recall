@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/chiral-recall/chiral-recall/internal/types"
+	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
 // Decode parses raw provider-specific JSON into the internal Request format.

@@ -1,24 +1,25 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
 import type { Session, SessionDetail, DiffResult } from '../types';
-import { client } from '../api/client';
+import { client, fetchOptimizedDiff } from '../api/client';
 import SessionList from '../components/SessionList.vue';
 import TurnTimeline from '../components/TurnTimeline.vue';
 import DiffViewer from '../components/DiffViewer.vue';
-
 
 const sessions = ref<Session[]>([]);
 const selectedSessionId = ref('');
 const sessionDetail = ref<SessionDetail | null>(null);
 const selectedTurnNumber = ref(0);
 const diff = ref<DiffResult | null>(null);
+const optimizedDiff = ref<DiffResult | null>(null);
 const loadingDiff = ref(false);
-
+const activeTab = ref<'raw' | 'optimized'>('raw');
 
 async function onSessionSelect(id: string) {
   selectedSessionId.value = id;
   selectedTurnNumber.value = 0;
   diff.value = null;
+  optimizedDiff.value = null;
   const { data, error } = await client.GET('/api/sessions/{id}', {
     params: { path: { id } },
   });
@@ -32,6 +33,7 @@ async function onSessionSelect(id: string) {
 async function onTurnSelect(turnNumber: number) {
   selectedTurnNumber.value = turnNumber;
   diff.value = null;
+  optimizedDiff.value = null;
   loadingDiff.value = true;
   const turnId = `${selectedSessionId.value}_${turnNumber}`;
   const { data, error } = await client.GET('/api/turns/{id}/diff', {
@@ -41,6 +43,14 @@ async function onTurnSelect(turnNumber: number) {
     diff.value = null;
   } else {
     diff.value = data as DiffResult;
+  }
+  // Fetch optimized diff in parallel
+  optimizedDiff.value = await fetchOptimizedDiff(selectedSessionId.value, turnNumber);
+  // Auto-switch to optimized tab if optimization was applied
+  if (optimizedDiff.value) {
+    activeTab.value = 'optimized';
+  } else {
+    activeTab.value = 'raw';
   }
   loadingDiff.value = false;
 }
@@ -81,9 +91,27 @@ onMounted(async () => {
             />
           </div>
           <div class="diff-panel">
-            <div class="sub-header">Diff</div>
+            <div class="diff-tabs">
+              <button
+                class="tab-btn"
+                :class="{ active: activeTab === 'raw' }"
+                @click="activeTab = 'raw'"
+              >Raw vs Prev</button>
+              <button
+                v-if="optimizedDiff"
+                class="tab-btn"
+                :class="{ active: activeTab === 'optimized' }"
+                @click="activeTab = 'optimized'"
+              >Optimized</button>
+            </div>
             <DiffViewer
+              v-if="activeTab === 'raw'"
               :diff="diff"
+              :loading="loadingDiff"
+            />
+            <DiffViewer
+              v-else
+              :diff="optimizedDiff"
               :loading="loadingDiff"
             />
           </div>
@@ -102,32 +130,28 @@ onMounted(async () => {
   height: 100vh;
   background: #0d1117;
   color: #c9d1d9;
-  overflow: hidden;
 }
 
 .left-panel {
-  width: 320px;
-  min-width: 320px;
+  width: 280px;
   border-right: 1px solid #30363d;
   display: flex;
   flex-direction: column;
-  overflow-y: auto;
-}
-
-.panel-header {
-  font-size: 14px;
-  font-weight: 600;
-  padding: 12px 16px;
-  border-bottom: 1px solid #30363d;
-  background: #161b22;
-  color: #c9d1d9;
 }
 
 .right-panel {
   flex: 1;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+}
+
+.panel-header {
+  padding: 12px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #c9d1d9;
+  border-bottom: 1px solid #30363d;
+  background: #161b22;
 }
 
 .right-content {
@@ -137,39 +161,61 @@ onMounted(async () => {
 }
 
 .turns-panel {
-  width: 280px;
-  min-width: 280px;
+  width: 300px;
   border-right: 1px solid #30363d;
   display: flex;
   flex-direction: column;
-  overflow-y: auto;
 }
 
 .sub-header {
+  padding: 8px 12px;
   font-size: 12px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.8px;
-  padding: 8px 12px;
   color: #8b949e;
-  border-bottom: 1px solid #30363d;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  border-bottom: 1px solid #21262d;
 }
 
 .diff-panel {
   flex: 1;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
 }
 
-.diff-panel .sub-header {
+.diff-tabs {
+  display: flex;
   border-bottom: 1px solid #30363d;
+  background: #161b22;
+}
+
+.tab-btn {
+  padding: 8px 16px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #8b949e;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.tab-btn:hover {
+  color: #c9d1d9;
+}
+
+.tab-btn.active {
+  color: #58a6ff;
+  border-bottom-color: #58a6ff;
 }
 
 .no-session {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
   color: #8b949e;
-  text-align: center;
-  padding: 48px 24px;
   font-size: 14px;
 }
 </style>

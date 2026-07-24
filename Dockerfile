@@ -18,5 +18,5 @@ RUN CGO_ENABLED=0 go build -ldflags="-s -w" -trimpath -o /chiral-recall ./cmd/pr
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates
 COPY --from=backend-build /chiral-recall /usr/local/bin/
-EXPOSE 9000
+EXPOSE 9881
 ENTRYPOINT ["/usr/local/bin/chiral-recall"]
