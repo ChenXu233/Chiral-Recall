@@ -87,9 +87,13 @@ client = Anthropic(base_url="http://localhost:9881")
 
 浏览器打开 `http://localhost:9881/dashboard`：
 
-- 左侧：所有会话列表，显示 Turn 数量、命中率、总成本、提供商
-- 右侧：选中会话的 Turn 时间线
-- Diff 详情：Side-by-side 差异视图
+![Dashboard 概览](docs/guide/images/01-dashboard-overview.png)
+
+- 左侧：会话列表，显示 Turn 数量、命中率、Provider/Model
+- 右侧上：Turn 时间线，HIT/MISS + 本地模拟命中对比
+- 右侧下：字节级 Diff 可视化 + 优化器对比 Tab
+
+→ [完整 Dashboard 使用指南](docs/guide/dashboard.md)
 
 ---
 
