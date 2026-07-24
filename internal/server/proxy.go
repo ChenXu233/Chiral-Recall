@@ -34,9 +34,7 @@ type Proxy struct {
 
 // ProxyConfig holds the configuration for the proxy.
 type ProxyConfig struct {
-	Provider        string
 	UpstreamURL     string
-	APIKey          string
 	TTL             time.Duration
 	EnableOptimizer bool
 }
@@ -195,21 +193,11 @@ func (p *Proxy) forwardUpstream(ctx context.Context, path string, body []byte, o
 		return nil, err
 	}
 
-	req.Header.Set("Content-Type", "application/json")
-
-	if strings.Contains(path, "/v1/messages") {
-		// Anthropic: set both x-api-key and Authorization Bearer for gateway compatibility
-		req.Header.Set("x-api-key", p.config.APIKey)
-		req.Header.Set("Authorization", "Bearer "+p.config.APIKey)
-		if v := origHeaders.Get("anthropic-version"); v != "" {
-			req.Header.Set("anthropic-version", v)
-		} else {
-			req.Header.Set("anthropic-version", "2023-06-01")
-		}
-	} else {
-		// OpenAI: use Authorization Bearer
-		req.Header.Set("Authorization", "Bearer "+p.config.APIKey)
+	// Forward all original headers transparently — the proxy holds no credentials.
+	for k, v := range origHeaders {
+		req.Header[k] = v
 	}
+	req.Header.Set("Content-Type", "application/json")
 
 	return p.client.Do(req)
 }

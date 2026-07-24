@@ -47,7 +47,6 @@ def start_proxy(optimizer=False):
         cwd=os.path.join(ROOT, ".."),
         env={
             **os.environ,
-            "API_KEY": API_KEY,
             "PROVIDER": PROVIDER,
             "UPSTREAM_URL": UPSTREAM_URL,
             "PORT": str(PORT),
@@ -61,7 +60,7 @@ def start_proxy(optimizer=False):
         try:
             requests.get(f"{PROXY}/health", timeout=2)
             return proc
-        except:
+        except requests.exceptions.RequestException:
             time.sleep(1)
     raise RuntimeError("proxy failed to start")
 
@@ -102,7 +101,7 @@ def dump_blobs_from_disk(label):
             try:
                 parsed = json.loads(content)
                 pretty = json.dumps(parsed, indent=2, ensure_ascii=False)
-            except:
+            except (json.JSONDecodeError, ValueError):
                 pretty = content
             print(f"\n  --- {fname} ({len(content)} bytes) ---")
             # 只打印前 1200 字符
@@ -161,7 +160,7 @@ def run_round(optimizer, prefix):
     proc.terminate()
     try:
         proc.wait(timeout=5)
-    except:
+    except subprocess.TimeoutExpired:
         proc.kill()
     # Windows: go run 启动子进程 proxy.exe，terminate 只杀 go
     time.sleep(1)

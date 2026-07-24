@@ -54,9 +54,7 @@ func main() {
 		sqliteStore,
 		opt,
 		server.ProxyConfig{
-			Provider:        cfg.Provider,
 			UpstreamURL:     cfg.UpstreamURL,
-			APIKey:          cfg.APIKey,
 			TTL:             time.Duration(cfg.TTLSeconds) * time.Second,
 			EnableOptimizer: cfg.EnableOptimizer,
 		},
@@ -111,9 +109,7 @@ func main() {
 
 // Config holds the application configuration loaded from environment variables.
 type Config struct {
-	Provider        string
 	UpstreamURL     string
-	APIKey          string
 	Port            int
 	DataDir         string
 	TTLSeconds      int
@@ -122,9 +118,7 @@ type Config struct {
 
 func loadConfig() Config {
 	return Config{
-		Provider:        getEnv("PROVIDER", ""),
 		UpstreamURL:     getEnv("UPSTREAM_URL", ""),
-		APIKey:          getEnv("API_KEY", ""),
 		Port:            getEnvInt("PORT", 9881),
 		DataDir:         getEnv("DATA_DIR", "/data"),
 		TTLSeconds:      getEnvInt("TTL_SECONDS", 300),

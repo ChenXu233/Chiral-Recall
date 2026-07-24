@@ -13,7 +13,14 @@ OFF 和 ON 用完全不同的数据集，避免上游缓存污染。
   T5 历史 time 变更 → MISS / HIT   (appendChangedMessages 恢复前缀)
 """
 
-import subprocess, os, time, uuid, json, requests, sys, shutil, string, random
+import subprocess
+import os
+import time
+import uuid
+import requests
+import shutil
+import string
+import random
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -56,7 +63,6 @@ def start_proxy(optimizer=False):
         cwd=os.path.join(ROOT, ".."),
         env={
             **os.environ,
-            "API_KEY": API_KEY,
             "PROVIDER": PROVIDER,
             "UPSTREAM_URL": UPSTREAM_URL,
             "PORT": str(PORT),
@@ -70,7 +76,7 @@ def start_proxy(optimizer=False):
         try:
             requests.get(f"{PROXY}/health", timeout=2)
             return proc
-        except:
+        except requests.exceptions.RequestException:
             time.sleep(1)
     raise RuntimeError("proxy failed to start")
 
@@ -79,7 +85,7 @@ def stop_proxy(proc):
     proc.terminate()
     try:
         proc.wait(timeout=5)
-    except:
+    except subprocess.TimeoutExpired:
         proc.kill()
     time.sleep(1)
     subprocess.run(["taskkill", "/F", "/IM", "proxy.exe"], capture_output=True)
@@ -155,32 +161,32 @@ def run_round(optimizer, data, label_prefix):
     results = []
 
     # T1: cold start
-    print(f"\nT1: 冷启动")
+    print("\nT1: 冷启动")
     msgs = [{"role": "user", "content": f"[{pfx}] {data['t1']}"}]
     hit = send(msgs, sys_pfx, TOOLS_AB, "T1")
     results.append(("T1-冷启动", hit))
 
     # T2: append → HIT
-    print(f"\nT2: 前缀追加")
+    print("\nT2: 前缀追加")
     msgs.append({"role": "assistant", "content": f"[{pfx}] {data['t2_assistant']}"})
     msgs.append({"role": "user", "content": f"[{pfx}] {data['t2_user']}"})
     hit = send(msgs, sys_pfx, TOOLS_AB, "T2")
     results.append(("T2-追加", hit))
 
     # T3: append → HIT
-    print(f"\nT3: 继续追加")
+    print("\nT3: 继续追加")
     msgs.append({"role": "assistant", "content": f"[{pfx}] {data['t3_assistant']}"})
     msgs.append({"role": "user", "content": f"[{pfx}] {data['t3_user']}"})
     hit = send(msgs, sys_pfx, TOOLS_AB, "T3")
     results.append(("T3-继续追加", hit))
 
     # T4: Tools reorder (same tools, different order) — optimizer: HIT
-    print(f"\nT4: Tools 同名换序 (alpha,beta → beta,alpha)")
+    print("\nT4: Tools 同名换序 (alpha,beta → beta,alpha)")
     hit = send(msgs, sys_pfx, TOOLS_BA, "T4")
     results.append(("T4-Tools换序", hit))
 
     # T5: History time change (small edit in FIRST message) — optimizer: HIT
-    print(f"\nT5: 历史 time 变更（修改第一条消息）")
+    print("\nT5: 历史 time 变更（修改第一条消息）")
     msgs[0] = {
         "role": "user",
         "content": f"[{pfx}] {data['t1']} Updated at {time.strftime('%H:%M:%S')}.",

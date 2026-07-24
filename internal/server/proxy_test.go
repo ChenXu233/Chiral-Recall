@@ -51,8 +51,6 @@ func TestProxyPipeline_NonStreaming(t *testing.T) {
 		optimizer:  opt,
 		config: ProxyConfig{
 			UpstreamURL: upstream.URL,
-			APIKey:      "sk-test",
-			Provider:    "openai",
 			TTL:         time.Hour,
 		},
 		client: &http.Client{},
@@ -180,8 +178,6 @@ func TestProxyPipeline_OptimizedRequest(t *testing.T) {
 		optimizer:  opt,
 		config: ProxyConfig{
 			UpstreamURL:     upstream.URL,
-			APIKey:          "sk-test",
-			Provider:        "openai",
 			TTL:             time.Hour,
 			EnableOptimizer: true,
 		},
@@ -262,7 +258,6 @@ func TestNewHandler(t *testing.T) {
 		optimizer:  opt,
 		config: ProxyConfig{
 			UpstreamURL: upstream.URL,
-			APIKey:      "sk-test",
 			TTL:         time.Hour,
 		},
 		client: &http.Client{},
@@ -415,7 +410,6 @@ func TestProxyPipeline_CreatesSession(t *testing.T) {
 		optimizer:  opt,
 		config: ProxyConfig{
 			UpstreamURL: upstream.URL,
-			APIKey:      "sk-test",
 			TTL:         time.Hour,
 		},
 		client: &http.Client{},
@@ -495,8 +489,6 @@ func TestMultiTurnSession(t *testing.T) {
 		optimizer:  opt,
 		config: ProxyConfig{
 			UpstreamURL: upstream.URL,
-			APIKey:      "sk-test",
-			Provider:    "openai",
 			TTL:         time.Hour,
 		},
 		client: &http.Client{},
@@ -615,8 +607,6 @@ func TestProxyPipeline_Streaming(t *testing.T) {
 		optimizer:  opt,
 		config: ProxyConfig{
 			UpstreamURL: upstream.URL,
-			APIKey:      "sk-test",
-			Provider:    "openai",
 			TTL:         time.Hour,
 		},
 		client: &http.Client{},
