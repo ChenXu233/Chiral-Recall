@@ -4,3 +4,5 @@ frontend/dist
 bin/
 *.exe
 *.test
+
+.spec-workflow
