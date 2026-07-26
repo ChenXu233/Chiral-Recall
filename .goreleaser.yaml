@@ -44,11 +44,8 @@ archives:
 
 dockers_v2:
   - id: docker
-    build:
-      - id: chiral-recall
-        platforms:
-          - linux/amd64
-          - linux/arm64
+    ids:
+      - chiral-recall
     dockerfile: Dockerfile.goreleaser
     images:
       - "{{ .Env.DOCKER_IMAGE }}"
@@ -56,6 +53,9 @@ dockers_v2:
       - "{{ .Version }}"
       - "{{ .Major }}.{{ .Minor }}"
       - latest
+    platforms:
+      - linux/amd64
+      - linux/arm64
 
 checksum:
   name_template: checksums.txt
