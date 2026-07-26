@@ -1,0 +1,85 @@
+version: 2
+
+project_name: chiral-recall
+
+before:
+  hooks:
+    - go mod tidy
+    - cd frontend && npm ci && npm run build
+
+builds:
+  - id: chiral-recall
+    main: ./cmd/proxy
+    binary: chiral-recall
+    env:
+      - CGO_ENABLED=0
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.Commit}}
+      - -X main.date={{.Date}}
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+
+archives:
+  - id: archive
+    name_template: "{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}"
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - README.md
+      - docs/**
+      - scripts/.env.example
+
+dockers_v2:
+  - id: docker
+    build:
+      - id: chiral-recall
+        platforms:
+          - linux/amd64
+          - linux/arm64
+    dockerfile: Dockerfile.goreleaser
+    images:
+      - "{{ .Env.DOCKER_IMAGE }}"
+    tags:
+      - "{{ .Version }}"
+      - "{{ .Major }}.{{ .Minor }}"
+      - latest
+
+checksum:
+  name_template: checksums.txt
+
+release:
+  prerelease: auto
+  mode: keep-existing
+  header: |
+    ## Chiral-Recall {{ .Version }}
+
+    Docker: `docker pull {{ .Env.DOCKER_IMAGE }}:{{ .Version }}`
+
+    ### 安装包
+
+    | 平台 | 架构 | 文件 |
+    |------|------|------|
+    | Linux | amd64 | `chiral-recall-linux-amd64.tar.gz` |
+    | Linux | arm64 | `chiral-recall-linux-arm64.tar.gz` |
+    | macOS | Intel | `chiral-recall-darwin-amd64.tar.gz` |
+    | macOS | Apple Silicon | `chiral-recall-darwin-arm64.tar.gz` |
+    | Windows | amd64 | `chiral-recall-windows-amd64.zip` |
+
+    ```bash
+    # 解压后运行
+    export UPSTREAM_URL=https://api.anthropic.com
+    ./chiral-recall
+    ```

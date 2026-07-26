@@ -1,11 +1,5 @@
 package main
 
-// @title Chiral-Recall API
-// @version 1.0
-// @description Cache miss diagnostics proxy API
-// @host localhost:9881
-// @BasePath /
-
 import (
 	"context"
 	"io/fs"
@@ -24,6 +18,18 @@ import (
 	"github.com/ChenXu233/Chiral-Recall/internal/server"
 	"github.com/ChenXu233/Chiral-Recall/internal/storage"
 )
+
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
+
+// @title Chiral-Recall API
+// @version 1.0
+// @description Cache miss diagnostics proxy API
+// @host localhost:9881
+// @BasePath /
 
 func main() {
 	cfg := loadConfig()
@@ -101,7 +107,7 @@ func main() {
 		srv.Shutdown(ctx)
 	}()
 
-	log.Printf("Chiral-Recall proxy listening on :%d", cfg.Port)
+	log.Printf("Chiral-Recall %s proxy listening on :%d", version, cfg.Port)
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Fatalf("server error: %v", err)
 	}
