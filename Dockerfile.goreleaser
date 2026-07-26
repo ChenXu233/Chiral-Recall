@@ -1,5 +1,6 @@
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata
-COPY chiral-recall /usr/local/bin/
+ARG TARGETPLATFORM
+COPY $TARGETPLATFORM/chiral-recall /usr/local/bin/
 EXPOSE 9881
 ENTRYPOINT ["/usr/local/bin/chiral-recall"]
