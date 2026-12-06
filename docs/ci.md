@@ -15,7 +15,7 @@ GitHub Actions（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)）只
 
 | 触发 | 动作 |
 |------|------|
-| `master` push | 前端构建 → 后端测试 → 同步到 GitHub |
+| `master` push | 前端构建 → 后端测试 → 后端编译 → 同步到 GitHub |
 | 其他分支 push | 前端构建 → 后端测试（只校验） |
 | `v*` tag push | 前端构建 → 后端测试 → GoReleaser 打包 → 创建 CNB Release → 上传发行附件 → 构建并推送 Docker 镜像 → 同步到 GitHub（含 tag） |
 
@@ -33,42 +33,41 @@ git push origin v0.2.0        # 推 CNB 主仓库，触发发版流水线
 
 CNB 跑完发版流水线后，tag 会被推送到 GitHub，GitHub 侧被动编译并生成 GitHub Release。
 
-## 需要配置的密钥
+## GitHub 同步凭据
 
-「同步到 GitHub」阶段需要 `GITHUB_TOKEN`：一个对 GitHub 仓库有写权限的 token
-（classic PAT 勾 `repo`，或 fine-grained PAT 给该仓库 `Contents: Read and write`）。
+「同步到 GitHub」使用密钥仓库里的凭据，已经接好：
 
-**未配置时该阶段会被 `if` 跳过**，其余环节（构建、测试、发版、镜像）照常运行；
-此时只能在本地手动 `git push github master --tags` 补同步。
+- 密钥文件：<https://cnb.cool/ChenXu233/secrets/-/blob/main/github-sync.yml>
+- 文件内容：
 
-### 方式 A：密钥仓库（推荐）
+  ```yaml
+  GITHUB_USERNAME: ChenXu233
+  GITHUB_TOKEN: github_pat_xxxxxxxxxxxx
+  ```
 
-1. 在 CNB 创建一个**密钥仓库**，例如 `ChenXu233/chiral-recall-secrets`
-2. 新建文件 `github.yml`：
+`.cnb.yml` 的两条流水线（`master` push、`v*` tag_push）都通过 `imports` 引用它：
 
-   ```yaml
-   GITHUB_TOKEN: ghp_xxxxxxxxxxxxxxxx
-   allow_slugs:
-     - ChenXu233/Chiral-Recall
-   ```
+```yaml
+master:
+  push:
+    - imports: https://cnb.cool/ChenXu233/secrets/-/blob/main/github-sync.yml
+      stages:
+        - name: 同步到 GitHub
+          if: '[ -n "$GITHUB_TOKEN" ]'
+          image: tencentcom/git-sync
+          settings:
+            target_url: https://github.com/ChenXu233/Chiral-Recall.git
+            auth_type: https
+            username: ${GITHUB_USERNAME}
+            password: ${GITHUB_TOKEN}
+```
 
-3. 在 `.cnb.yml` 中给对应 pipeline 加 `imports`（与 `stages` 同级），例如：
+几点说明：
 
-   ```yaml
-   master:
-     push:
-       - imports: https://cnb.cool/ChenXu233/chiral-recall-secrets/-/blob/main/github.yml
-         stages:
-           - name: 前端构建
-             ...
-   ```
-
-   `v*` 的 tag 流水线同样加一行即可。
-
-### 方式 B：仓库环境变量
-
-若 CNB 仓库设置里提供仓库级环境变量，直接新增 `GITHUB_TOKEN`（勾选密钥/敏感），
-无需改 `.cnb.yml`。
+- token 权限：classic PAT 勾 `repo`，或 fine-grained PAT 给该仓库 `Contents: Read and write`
+- 密钥文件若声明了 `allow_slugs`，需要包含 `ChenXu233/Chiral-Recall`
+- 导入失败或凭据为空时，「同步到 GitHub」阶段会被 `if` 跳过，其余环节照常运行，
+  此时只能在本地手动 `git push github master --tags` 补同步
 
 ## 本地开发与远程
 
