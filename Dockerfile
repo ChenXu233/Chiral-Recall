@@ -14,6 +14,9 @@ RUN npm run build
 # Stage 2: 后端构建（按 TARGETOS/TARGETARCH 交叉编译）
 # ------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS backend-build
+# 证书与时区数据在这里装好再拷给运行镜像：
+# 运行镜像阶段不执行任何命令，多架构构建时无需 QEMU 模拟
+RUN apk add --no-cache ca-certificates tzdata
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 ARG VERSION=dev
@@ -34,7 +37,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
 # Stage 3: 运行镜像
 # ------------------------------------------------------------
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates tzdata
+COPY --from=backend-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=backend-build /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=backend-build /chiral-recall /usr/local/bin/chiral-recall
 EXPOSE 9881
 ENTRYPOINT ["/usr/local/bin/chiral-recall"]
