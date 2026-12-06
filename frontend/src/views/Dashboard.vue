@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
-import type { Session, SessionDetail, DiffResult, PromptDiffResult } from '../types';
-import { client, fetchOptimizedDiff, fetchPromptDiff } from '../api/client';
+import type { Session, SessionDetail, DiffResult, PromptDiffResult, Calibration } from '../types';
+import { client, fetchCalibration, fetchOptimizedDiff, fetchPromptDiff } from '../api/client';
 import SessionList from '../components/SessionList.vue';
 import TurnTimeline from '../components/TurnTimeline.vue';
 import DiffViewer from '../components/DiffViewer.vue';
@@ -14,6 +14,7 @@ const selectedTurnNumber = ref(0);
 const diff = ref<DiffResult | null>(null);
 const optimizedDiff = ref<DiffResult | null>(null);
 const promptDiff = ref<PromptDiffResult | null>(null);
+const calibration = ref<Calibration | null>(null);
 const loadingDiff = ref(false);
 const activeTab = ref<'raw' | 'optimized' | 'prompt'>('raw');
 
@@ -23,6 +24,7 @@ async function onSessionSelect(id: string) {
   diff.value = null;
   optimizedDiff.value = null;
   promptDiff.value = null;
+  calibration.value = null;
   const { data, error } = await client.GET('/api/sessions/{id}', {
     params: { path: { id } },
   });
@@ -31,6 +33,21 @@ async function onSessionSelect(id: string) {
   } else {
     sessionDetail.value = data as SessionDetail;
   }
+  calibration.value = await fetchCalibration(id);
+}
+
+function formatPercent(value: number | undefined): string {
+  return `${Math.round((value ?? 0) * 100)}%`;
+}
+
+function formatTokens(value: number | undefined): string {
+  const tokens = value ?? 0;
+  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : `${Math.round(tokens)}`;
+}
+
+function formatBias(value: number | undefined): string {
+  const bias = Math.round(value ?? 0);
+  return bias > 0 ? `+${bias}` : `${bias}`;
 }
 
 async function onTurnSelect(turnNumber: number) {
@@ -90,6 +107,38 @@ onMounted(async () => {
       <template v-if="sessionDetail">
         <div class="panel-header">
           {{ sessionDetail.session.id }}
+        </div>
+        <div
+          v-if="calibration"
+          class="calibration-bar"
+          :class="{ muted: calibration.observed_turns === 0 }"
+          :title="calibration.hints?.join('\n')"
+        >
+          <span class="cal-label">Prediction</span>
+          <template v-if="calibration.observed_turns > 0">
+            <span class="cal-metric">
+              hit <b>{{ formatPercent(calibration.predicted_hit_rate) }}</b>
+              vs actual <b>{{ formatPercent(calibration.actual_hit_rate) }}</b>
+            </span>
+            <span class="cal-metric">
+              MAE <b>{{ formatTokens(calibration.mean_abs_error_tokens) }}</b> tok
+            </span>
+            <span class="cal-metric">
+              coverage <b>{{ formatPercent(calibration.coverage) }}</b>
+            </span>
+            <span class="cal-metric">
+              bias <b>{{ formatBias(calibration.bias_tokens) }}</b> tok
+            </span>
+            <span v-if="calibration.suggested_block" class="cal-metric">
+              block <b>{{ calibration.suggested_block }}</b> tok
+            </span>
+            <span v-if="calibration.hints?.length" class="cal-hint">
+              {{ calibration.hints[0] }}
+            </span>
+          </template>
+          <span v-else class="cal-hint">
+            no provider usage yet — predictions cannot be calibrated
+          </span>
         </div>
         <div class="right-content">
           <div class="turns-panel">
@@ -173,6 +222,42 @@ onMounted(async () => {
   color: #c9d1d9;
   border-bottom: 1px solid #30363d;
   background: #161b22;
+}
+
+.calibration-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 16px;
+  font-size: 11px;
+  color: #8b949e;
+  background: #0f141b;
+  border-bottom: 1px solid #21262d;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.calibration-bar.muted {
+  opacity: 0.7;
+}
+
+.cal-label {
+  font-weight: 600;
+  color: #c9d1d9;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.cal-metric b {
+  color: #c9d1d9;
+  font-family: monospace;
+}
+
+.cal-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #d29922;
+  font-style: italic;
 }
 
 .right-content {

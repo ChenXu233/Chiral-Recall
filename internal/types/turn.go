@@ -30,6 +30,8 @@ type Turn struct {
 	CacheHit           *bool     `json:"cache_hit"` // nil until response backfilled
 	SimulatedHit       bool      `json:"simulated_hit"`
 	PredictedHitTokens int       `json:"predicted_hit_tokens"`
+	PredictedUnitID    string    `json:"predicted_unit_id,omitempty"`
+	PredictedUnitKind  string    `json:"predicted_unit_kind,omitempty"`
 	OptimizerMode      string    `json:"optimizer_mode,omitempty"`
 	OptimizerReason    string    `json:"optimizer_reason,omitempty"`
 	DiffType           string    `json:"diff_type,omitempty"`

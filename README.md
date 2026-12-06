@@ -61,9 +61,9 @@ LLM 提供商通常只复用从 prompt 开头开始的连续 token 前缀：
 | append-only 多轮会话归属 | ✅ |
 | 会话命中 / 未知 / token 统计落库 | ✅ |
 | 请求前缀 DAG / 分支 | ✅ 已实现 |
-| DeepSeek 缓存单元模型（request_end / common_prefix） | 🟡 已实现，固定间隔/输出单元待补 |
-| 预测命中 vs actual 校准 | ✅ 已记录每 turn 误差 |
-| prompt-visible diff / 最早分歧 | ✅ API 已实现，Dashboard 待接入 |
+| DeepSeek 缓存单元模型（request_end / output_end / common_prefix / fixed_interval） | ✅ 四种单元均已实现；fixed_interval 默认关闭，按校准建议开启 |
+| 预测命中 vs actual 校准 | ✅ 每 turn 记录预测单元，聚合 observed / MAE / bias / 分单元类型 / block 对齐 |
+| prompt-visible diff / 最早分歧 | ✅ API + Dashboard `Prompt` Tab |
 | 安全优化器（S0–S2） | ✅ 已实现；默认 off，S2 会改变语义 |
 | Dashboard 重写 | ⏳ 未开始 |
 
@@ -138,6 +138,7 @@ client = Anthropic(base_url="http://localhost:9881")
 | `DATA_DIR` | `/data` | SQLite + blob 存储目录 |
 | `TTL_SECONDS` | `300` | **本地 radix tree** 的 TTL；不是 DeepSeek 的缓存 TTL |
 | `UNIT_TTL_SECONDS` | `21600` | 本地缓存单元模型的 TTL（DeepSeek best-effort，默认 6 小时） |
+| `UNIT_INTERVAL_TOKENS` | `0` | 启用 `fixed_interval` 单元的 token 步长；provider 未公开 block size，默认关闭，先看校准里的 `suggested_block` |
 | `OPTIMIZER_MODE` | `off` | `off` / `s0` / `s1` / `s2`；S2 会保留 baseline 前缀并追加尾部，改变语义 |
 | `ENABLE_OPTIMIZER` | `false` | 已废弃；true 映射到 `OPTIMIZER_MODE=s2` |
 
@@ -155,6 +156,7 @@ client = Anthropic(base_url="http://localhost:9881")
 | `POST` | `/v1/messages` | Anthropic 诊断入口 |
 | `GET` | `/api/sessions` | 会话列表（当前最多 50 条） |
 | `GET` | `/api/sessions/{id}` | 会话 + turns |
+| `GET` | `/api/sessions/{id}/calibration` | 预测 vs actual 校准：覆盖率、MAE、bias、分单元类型、block 对齐 |
 | `GET` | `/api/turns/{id}/diff` | turn 间字节 diff；无 diff 时返回 `null` |
 | `GET` | `/api/turns/{id}/prompt-diff` | prompt-visible diff + 最早分歧；无上一轮时返回 `null` |
 | `GET` | `/api/turns/{id}/optimized-diff` | raw vs optimized；未优化时返回 `null` |

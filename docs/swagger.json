@@ -71,6 +71,49 @@
         }
       }
     },
+    "/api/sessions/{id}/calibration": {
+      "get": {
+        "description": "Compare local cache-hit prediction with provider-reported usage",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Get prediction calibration",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Session ID",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                },
+                "calibration": {
+                  "$ref": "#/definitions/calib.Stats"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "/api/turns/{id}/diff": {
       "get": {
         "description": "Get diff between consecutive turns",
@@ -278,6 +321,127 @@
         },
         "cache_creation_input_tokens": {
           "type": "integer"
+        }
+      }
+    },
+    "calib.KindStats": {
+      "type": "object",
+      "properties": {
+        "turns": {
+          "type": "integer"
+        },
+        "over_turns": {
+          "type": "integer"
+        },
+        "under_turns": {
+          "type": "integer"
+        },
+        "exact_turns": {
+          "type": "integer"
+        },
+        "predicted_hit_tokens": {
+          "type": "integer"
+        },
+        "actual_hit_tokens": {
+          "type": "integer"
+        },
+        "abs_error_tokens": {
+          "type": "integer"
+        }
+      }
+    },
+    "calib.Stats": {
+      "type": "object",
+      "properties": {
+        "turns": {
+          "type": "integer"
+        },
+        "observed_turns": {
+          "type": "integer"
+        },
+        "predicted_turns": {
+          "type": "integer"
+        },
+        "hit_turns_predicted": {
+          "type": "integer"
+        },
+        "hit_turns_actual": {
+          "type": "integer"
+        },
+        "hit_class_correct": {
+          "type": "integer"
+        },
+        "exact_turns": {
+          "type": "integer"
+        },
+        "over_turns": {
+          "type": "integer"
+        },
+        "under_turns": {
+          "type": "integer"
+        },
+        "predicted_hit_tokens": {
+          "type": "integer"
+        },
+        "actual_hit_tokens": {
+          "type": "integer"
+        },
+        "prompt_tokens": {
+          "type": "integer"
+        },
+        "abs_error_tokens": {
+          "type": "integer"
+        },
+        "max_abs_error_tokens": {
+          "type": "integer"
+        },
+        "coverage": {
+          "type": "number"
+        },
+        "actual_hit_rate": {
+          "type": "number"
+        },
+        "predicted_hit_rate": {
+          "type": "number"
+        },
+        "mean_abs_error_tokens": {
+          "type": "number"
+        },
+        "abs_error_ratio": {
+          "type": "number"
+        },
+        "bias_tokens": {
+          "type": "number"
+        },
+        "bias_ratio": {
+          "type": "number"
+        },
+        "hit_accuracy": {
+          "type": "number"
+        },
+        "by_kind": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/calib.KindStats"
+          }
+        },
+        "block_alignment": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "suggested_block": {
+          "type": "integer"
+        },
+        "suggested_block_share": {
+          "type": "number"
+        },
+        "hints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

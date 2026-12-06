@@ -61,6 +61,8 @@ type Model struct {
 	store          Store
 	ttl            time.Duration
 	minCommonBytes int
+	interval       int // fixed-interval token step; 0 disables fixed-interval units
+	maxInterval    int // cap on fixed-interval units contributed by one request
 }
 
 // New creates a unit model. ttl <= 0 defaults to 6 hours.
@@ -68,13 +70,33 @@ func New(store Store, ttl time.Duration) *Model {
 	if ttl <= 0 {
 		ttl = 6 * time.Hour
 	}
-	return &Model{store: store, ttl: ttl, minCommonBytes: 256}
+	return &Model{store: store, ttl: ttl, minCommonBytes: 256, maxInterval: 8}
 }
 
 // SetMinCommonBytes changes the minimum byte length for a common-prefix unit.
 func (m *Model) SetMinCommonBytes(n int) {
 	if n > 0 {
 		m.minCommonBytes = n
+	}
+}
+
+// SetInterval enables fixed-interval cache units at multiples of the given
+// token step. n <= 0 disables them, which is the default because providers do
+// not publish their block size. Calibration can suggest a value.
+func (m *Model) SetInterval(n int) {
+	if n > 0 {
+		m.interval = n
+	} else {
+		m.interval = 0
+	}
+}
+
+// SetMaxIntervalUnits caps how many fixed-interval units one request records.
+// Boundaries are taken from the start of the prompt: later boundaries are
+// already covered by the exact request_end unit and by longer units.
+func (m *Model) SetMaxIntervalUnits(n int) {
+	if n > 0 {
+		m.maxInterval = n
 	}
 }
 
@@ -103,6 +125,9 @@ func (m *Model) Predict(provider, model string, prompt []byte, promptTokens int,
 		}
 	}
 	if promptTokens > 0 {
+		if best.HitTokens > promptTokens {
+			best.HitTokens = promptTokens
+		}
 		best.MissTokens = promptTokens - best.HitTokens
 		if best.MissTokens < 0 {
 			best.MissTokens = 0
@@ -169,6 +194,76 @@ func (m *Model) ObserveCommonPrefix(provider, model, sessionID string, a, b []by
 		return nil, err
 	}
 	return unit, nil
+}
+
+// ObserveOutputEnd records the prefix that ends at the assistant-output
+// boundary of a conversation (prompt + model output). The caller supplies the
+// byte boundary inside prompt and the anchored token length (parent prompt
+// tokens + parent completion tokens), so the unit is anchored rather than
+// exact: client-side re-rendering of the assistant message can retokenize.
+func (m *Model) ObserveOutputEnd(provider, model, sessionID string, prompt []byte, boundaryBytes, tokenLen int, now time.Time) (*Unit, error) {
+	if m == nil || m.store == nil {
+		return nil, nil
+	}
+	if boundaryBytes <= 0 || boundaryBytes > len(prompt) || tokenLen <= 0 {
+		return nil, nil
+	}
+	prefix := append([]byte(nil), prompt[:boundaryBytes]...)
+	unit := &Unit{
+		UnitID:     makeUnitID(KindOutputEnd, provider, model, prefix),
+		SessionID:  sessionID,
+		Provider:   provider,
+		Model:      model,
+		Kind:       KindOutputEnd,
+		TokenLen:   tokenLen,
+		Bytes:      prefix,
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(m.ttl),
+		Confidence: Anchored,
+	}
+	if err := m.store.SaveUnit(unit); err != nil {
+		return nil, err
+	}
+	return unit, nil
+}
+
+// ObserveFixedIntervals records cache units at fixed token intervals of an
+// observed prompt. Providers that segment their cache into fixed-size blocks
+// persist such units even when no request boundary falls there; because the
+// block size is not published, these units are approximate. Boundaries are
+// taken from the start of the prompt and capped at maxInterval units: later
+// boundaries are already represented by the exact request_end unit.
+func (m *Model) ObserveFixedIntervals(provider, model, sessionID string, prompt []byte, promptTokens int, now time.Time) ([]*Unit, error) {
+	if m == nil || m.store == nil || m.interval <= 0 || len(prompt) == 0 || promptTokens <= 0 {
+		return nil, nil
+	}
+	var units []*Unit
+	for step := 1; step*m.interval <= promptTokens && len(units) < m.maxInterval; step++ {
+		tokens := step * m.interval
+		offset := len(prompt) * tokens / promptTokens
+		if offset <= 0 || offset >= len(prompt) {
+			continue
+		}
+		prefix := append([]byte(nil), prompt[:offset]...)
+		units = append(units, &Unit{
+			UnitID:     makeUnitID(KindFixedInterval, provider, model, prefix),
+			SessionID:  sessionID,
+			Provider:   provider,
+			Model:      model,
+			Kind:       KindFixedInterval,
+			TokenLen:   tokens,
+			Bytes:      prefix,
+			CreatedAt:  now,
+			ExpiresAt:  now.Add(m.ttl),
+			Confidence: Approximate,
+		})
+	}
+	for _, unit := range units {
+		if err := m.store.SaveUnit(unit); err != nil {
+			return units, err
+		}
+	}
+	return units, nil
 }
 
 func estimateTokens(common, source []byte, sourceTokens int) int {

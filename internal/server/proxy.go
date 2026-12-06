@@ -47,6 +47,7 @@ type ProxyConfig struct {
 	UpstreamURL     string
 	TTL             time.Duration
 	UnitTTL         time.Duration
+	UnitInterval    int // fixed-interval unit step in tokens; 0 disables
 	OptimizerMode   optimizer.Mode
 	EnableOptimizer bool // legacy flag: true maps to S2 when OptimizerMode is empty
 }
@@ -79,6 +80,7 @@ func NewProxy(
 			},
 		},
 	}
+	proxy.units.SetInterval(config.UnitInterval)
 	if attributor != nil && sqlite != nil {
 		attributor.SetNodeStore(sqlite)
 		attributor.SetNextTurn(func(sessionID string, proposed int) int {
@@ -137,12 +139,23 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	promptBytes := promptview.FromRequest(req).PromptText()
+	view := promptview.FromRequest(req)
+	promptBytes := view.PromptText()
+	// assistantBoundary is the byte offset where the last assistant message
+	// ends. That is the provider's output boundary: prompt + generated output.
+	assistantBoundary := 0
+	if index := view.LastRoleIndex("assistant"); index >= 0 {
+		assistantBoundary = len(view.PromptThroughMessage(index))
+	}
 	predictedHitTokens := 0
+	predictedUnitID := ""
+	predictedUnitKind := ""
 	simulatedHit := false
 	if p.units != nil {
 		prediction := p.units.Predict(provider, req.Model, promptBytes, 0, time.Now())
 		predictedHitTokens = prediction.HitTokens
+		predictedUnitID = prediction.UnitID
+		predictedUnitKind = string(prediction.Kind)
 		simulatedHit = prediction.HitTokens > 0
 	} else {
 		// Fallback for tests / legacy wiring: LCP prediction before insertion.
@@ -237,10 +250,31 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(fullResponse)
 	}
 
+	in := turnBackfill{
+		sessionID:         sessionID,
+		turnNumber:        turnNumber,
+		requestID:         requestID,
+		parentID:          node.ParentID,
+		provider:          provider,
+		model:             req.Model,
+		rawBody:           rawBodyOrNil(body),
+		forwardBody:       forwardBody,
+		response:          fullResponse,
+		prompt:            promptBytes,
+		assistantBoundary: assistantBoundary,
+		predictedHits:     predictedHitTokens,
+		predictedUnitID:   predictedUnitID,
+		predictedUnitKind: predictedUnitKind,
+		optimizerMode:     optimizerMode,
+		optimizerReason:   optimizerReason,
+		diffType:          diffType,
+		streaming:         streaming,
+		simulatedHit:      simulatedHit,
+	}
 	p.backfill.Add(1)
 	go func() {
 		defer p.backfill.Done()
-		p.backfillTurn(sessionID, turnNumber, requestID, node.ParentID, provider, req.Model, rawBodyOrNil(body), forwardBody, fullResponse, promptBytes, simulatedHit, predictedHitTokens, optimizerMode, optimizerReason, diffType, streaming)
+		p.backfillTurn(in)
 	}()
 }
 
@@ -360,46 +394,55 @@ func (p *Proxy) upstreamURL(path, rawQuery string) (string, error) {
 	return base.String(), nil
 }
 
-func (p *Proxy) backfillTurn(sessionID string, turnNumber int, requestID, parentID, provider, model string, rawBody, forwardBody, fullResponse, promptBytes []byte, simulatedHit bool, predictedHitTokens int, optimizerMode, optimizerReason, diffType string, streaming bool) {
-	res := usage.Parse(provider, fullResponse, streaming)
-	if res.Usage != nil && requestID != "" {
-		if err := p.sqlite.UpdateNodeUsage(requestID, res.Usage.InputTokens, res.Usage.CachedInputTokens, res.Usage.OutputTokens); err != nil {
-			log.Printf("update node usage %s: %v", requestID, err)
+// turnBackfill carries the request/response facts recorded after the response
+// has been relayed to the client.
+type turnBackfill struct {
+	sessionID         string
+	turnNumber        int
+	requestID         string
+	parentID          string
+	provider          string
+	model             string
+	rawBody           []byte
+	forwardBody       []byte
+	response          []byte
+	prompt            []byte
+	assistantBoundary int
+	predictedHits     int
+	predictedUnitID   string
+	predictedUnitKind string
+	optimizerMode     string
+	optimizerReason   string
+	diffType          string
+	streaming         bool
+	simulatedHit      bool
+}
+
+func (p *Proxy) backfillTurn(in turnBackfill) {
+	res := usage.Parse(in.provider, in.response, in.streaming)
+	if res.Usage != nil && in.requestID != "" {
+		if err := p.sqlite.UpdateNodeUsage(in.requestID, res.Usage.InputTokens, res.Usage.CachedInputTokens, res.Usage.OutputTokens); err != nil {
+			log.Printf("update node usage %s: %v", in.requestID, err)
 		}
 	}
-	if p.units != nil && res.Usage != nil && res.Usage.InputTokens > 0 && len(promptBytes) > 0 {
-		now := time.Now()
-		if _, err := p.units.ObserveRequest(provider, model, sessionID, promptBytes, res.Usage.InputTokens, now); err != nil {
-			log.Printf("observe request unit %s: %v", requestID, err)
-		}
-		if parentID != "" {
-			if parent, err := p.sqlite.GetNode(parentID); err == nil {
-				if parentBlob, err := p.blobs.Load(sessionID, parent.TurnNumber, "raw"); err == nil {
-					if parentReq, err := adapter.Decode(provider, parentBlob); err == nil {
-						parentPrompt := promptview.FromRequest(parentReq).PromptText()
-						if _, err := p.units.ObserveCommonPrefix(provider, model, sessionID, parentPrompt, promptBytes, parent.PromptTokens, res.Usage.InputTokens, now); err != nil {
-							log.Printf("observe common prefix %s: %v", requestID, err)
-						}
-					}
-				}
-			}
+	if p.units != nil && res.Usage != nil && res.Usage.InputTokens > 0 && len(in.prompt) > 0 {
+		p.observeUnits(in, res.Usage, time.Now())
+	}
+
+	if _, err := p.blobs.Save(in.sessionID, in.turnNumber, "raw", in.rawBody); err != nil {
+		log.Printf("save raw blob %s/%d: %v", in.sessionID, in.turnNumber, err)
+	}
+	if !bytes.Equal(in.rawBody, in.forwardBody) {
+		if _, err := p.blobs.Save(in.sessionID, in.turnNumber, "optimized", in.forwardBody); err != nil {
+			log.Printf("save optimized blob %s/%d: %v", in.sessionID, in.turnNumber, err)
 		}
 	}
 
-	if _, err := p.blobs.Save(sessionID, turnNumber, "raw", rawBody); err != nil {
-		log.Printf("save raw blob %s/%d: %v", sessionID, turnNumber, err)
-	}
-	if !bytes.Equal(rawBody, forwardBody) {
-		if _, err := p.blobs.Save(sessionID, turnNumber, "optimized", forwardBody); err != nil {
-			log.Printf("save optimized blob %s/%d: %v", sessionID, turnNumber, err)
-		}
-	}
-
-	dt := diffType
-	if turnNumber > 1 {
-		prevData, err := p.blobs.Load(sessionID, turnNumber-1, "raw")
+	dt := in.diffType
+	if in.turnNumber > 1 {
+		prevData, err := p.blobs.Load(in.sessionID, in.turnNumber-1, "raw")
 		if err == nil {
-			result := diff.GenerateDiff(prevData, rawBody)
+			result := diff.GenerateDiff(prevData, in.rawBody)
 			if dt == "" {
 				dt = result.DiffType
 			}
@@ -407,20 +450,71 @@ func (p *Proxy) backfillTurn(sessionID string, turnNumber int, requestID, parent
 	}
 
 	turn := &types.Turn{
-		ID:                 fmt.Sprintf("%s_%d", sessionID, turnNumber),
-		SessionID:          sessionID,
-		TurnNumber:         turnNumber,
+		ID:                 fmt.Sprintf("%s_%d", in.sessionID, in.turnNumber),
+		SessionID:          in.sessionID,
+		TurnNumber:         in.turnNumber,
 		Timestamp:          time.Now(),
 		CacheHit:           res.CacheHit(),
-		SimulatedHit:       simulatedHit,
-		PredictedHitTokens: predictedHitTokens,
-		OptimizerMode:      optimizerMode,
-		OptimizerReason:    optimizerReason,
+		SimulatedHit:       in.simulatedHit,
+		PredictedHitTokens: in.predictedHits,
+		PredictedUnitID:    in.predictedUnitID,
+		PredictedUnitKind:  in.predictedUnitKind,
+		OptimizerMode:      in.optimizerMode,
+		OptimizerReason:    in.optimizerReason,
 		DiffType:           dt,
 		TokenUsage:         res.Usage,
 	}
 	if err := p.sqlite.AppendTurn(turn); err != nil {
 		log.Printf("append turn %s: %v", turn.ID, err)
+	}
+}
+
+// observeUnits records cache prefix units for a completed request: the exact
+// request boundary, optional fixed-interval units, the common prefix with the
+// DAG parent, and the assistant-output boundary (prompt + generated output).
+// Units are best-effort; a failure must never affect the client response.
+func (p *Proxy) observeUnits(in turnBackfill, u *types.Usage, now time.Time) {
+	if _, err := p.units.ObserveRequest(in.provider, in.model, in.sessionID, in.prompt, u.InputTokens, now); err != nil {
+		log.Printf("observe request unit %s: %v", in.requestID, err)
+	}
+	if _, err := p.units.ObserveFixedIntervals(in.provider, in.model, in.sessionID, in.prompt, u.InputTokens, now); err != nil {
+		log.Printf("observe fixed intervals %s: %v", in.requestID, err)
+	}
+	if in.parentID == "" {
+		return
+	}
+	parent, err := p.sqlite.GetNode(in.parentID)
+	if err != nil {
+		return
+	}
+	parentBlob, err := p.blobs.Load(in.sessionID, parent.TurnNumber, "raw")
+	if err != nil {
+		return
+	}
+	parentReq, err := adapter.Decode(in.provider, parentBlob)
+	if err != nil {
+		return
+	}
+	parentPrompt := promptview.FromRequest(parentReq).PromptText()
+	if _, err := p.units.ObserveCommonPrefix(in.provider, in.model, in.sessionID, parentPrompt, in.prompt, parent.PromptTokens, u.InputTokens, now); err != nil {
+		log.Printf("observe common prefix %s: %v", in.requestID, err)
+	}
+	if in.assistantBoundary <= 0 || in.assistantBoundary <= len(parentPrompt) || in.assistantBoundary > len(in.prompt) {
+		return
+	}
+	// The output-boundary token length is anchored to the parent request's
+	// prompt tokens plus the parent completion tokens. It is trustworthy only
+	// when this request appends to the parent prompt without rewriting it.
+	if !bytes.HasPrefix(in.prompt, parentPrompt) || parent.PromptTokens <= 0 {
+		return
+	}
+	parentTurn, err := p.sqlite.GetTurn(fmt.Sprintf("%s_%d", in.sessionID, parent.TurnNumber))
+	if err != nil || parentTurn.TokenUsage == nil || parentTurn.TokenUsage.OutputTokens <= 0 {
+		return
+	}
+	tokenLen := parent.PromptTokens + parentTurn.TokenUsage.OutputTokens
+	if _, err := p.units.ObserveOutputEnd(in.provider, in.model, in.sessionID, in.prompt, in.assistantBoundary, tokenLen, now); err != nil {
+		log.Printf("observe output end %s: %v", in.requestID, err)
 	}
 }
 

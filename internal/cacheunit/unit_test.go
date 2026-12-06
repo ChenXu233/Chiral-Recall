@@ -104,6 +104,86 @@ func TestCommonPrefixUnit(t *testing.T) {
 	}
 }
 
+func TestOutputEndUnit(t *testing.T) {
+	store := &memoryStore{}
+	model := New(store, time.Hour)
+	now := time.Now()
+
+	prompt := []byte("system|user-1|assistant-1")
+	if _, err := model.ObserveOutputEnd("openai", "deepseek-chat", "s1", prompt, len(prompt), 120, now); err != nil {
+		t.Fatal(err)
+	}
+
+	pred := model.Predict("openai", "deepseek-chat", []byte("system|user-1|assistant-1|user-2"), 200, now)
+	if pred.HitTokens != 120 || pred.Kind != KindOutputEnd {
+		t.Fatalf("expected output_end hit of 120, got %+v", pred)
+	}
+	if pred.Confidence != Anchored {
+		t.Fatalf("output_end must be anchored, got %s", pred.Confidence)
+	}
+
+	if unit, err := model.ObserveOutputEnd("openai", "deepseek-chat", "s1", prompt, len(prompt)+1, 120, now); err != nil || unit != nil {
+		t.Fatalf("out-of-range boundary must be ignored: %+v %v", unit, err)
+	}
+	if unit, err := model.ObserveOutputEnd("openai", "deepseek-chat", "s1", prompt, len(prompt), 0, now); err != nil || unit != nil {
+		t.Fatalf("missing token length must be ignored: %+v %v", unit, err)
+	}
+}
+
+func TestFixedIntervalUnits(t *testing.T) {
+	store := &memoryStore{}
+	model := New(store, time.Hour)
+	model.SetInterval(100)
+	now := time.Now()
+
+	prompt := make([]byte, 1000)
+	for i := range prompt {
+		prompt[i] = byte('a' + i%26)
+	}
+	units, err := model.ObserveFixedIntervals("openai", "deepseek-chat", "s1", prompt, 1000, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(units) != 8 {
+		t.Fatalf("expected the per-request cap of 8 units, got %d", len(units))
+	}
+	for i, unit := range units {
+		if unit.Kind != KindFixedInterval {
+			t.Fatalf("unit %d has kind %s", i, unit.Kind)
+		}
+		if unit.TokenLen != (i+1)*100 {
+			t.Fatalf("unit %d has token length %d", i, unit.TokenLen)
+		}
+		if len(unit.Bytes) != (i+1)*100 {
+			t.Fatalf("unit %d has %d bytes", i, len(unit.Bytes))
+		}
+		if unit.Confidence != Approximate {
+			t.Fatalf("fixed-interval units must be approximate")
+		}
+	}
+
+	// A prompt that shares the first 500 bytes but diverges afterwards must
+	// match the fixed-interval unit at 500 tokens.
+	diverging := append(append([]byte(nil), prompt[:500]...), []byte("DIFFERENT")...)
+	pred := model.Predict("openai", "deepseek-chat", diverging, 700, now)
+	if pred.HitTokens != 500 || pred.Kind != KindFixedInterval {
+		t.Fatalf("expected fixed-interval hit of 500, got %+v", pred)
+	}
+}
+
+func TestFixedIntervalDisabledByDefault(t *testing.T) {
+	store := &memoryStore{}
+	model := New(store, time.Hour)
+	now := time.Now()
+	prompt := []byte("shared-prefix-with-a-tail")
+	if _, err := model.ObserveRequest("openai", "deepseek-chat", "s1", prompt, 100, now); err != nil {
+		t.Fatal(err)
+	}
+	if units, err := model.ObserveFixedIntervals("openai", "deepseek-chat", "s1", prompt, 100, now); err != nil || len(units) != 0 {
+		t.Fatalf("fixed intervals must be disabled by default: %v %v", units, err)
+	}
+}
+
 func TestObserveWithoutUsageIsNoop(t *testing.T) {
 	store := &memoryStore{}
 	model := New(store, time.Hour)

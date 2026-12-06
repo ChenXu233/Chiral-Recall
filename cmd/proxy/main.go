@@ -66,6 +66,7 @@ func main() {
 			UpstreamURL:   cfg.UpstreamURL,
 			TTL:           time.Duration(cfg.TTLSeconds) * time.Second,
 			UnitTTL:       time.Duration(cfg.UnitTTLSeconds) * time.Second,
+			UnitInterval:  cfg.UnitIntervalTokens,
 			OptimizerMode: cfg.OptimizerMode,
 		},
 	)
@@ -124,17 +125,21 @@ type Config struct {
 	DataDir        string
 	TTLSeconds     int
 	UnitTTLSeconds int
-	OptimizerMode  optimizer.Mode
+	// UnitIntervalTokens enables fixed-interval cache units. DeepSeek does not
+	// publish its block size, so this stays off until calibration suggests one.
+	UnitIntervalTokens int
+	OptimizerMode      optimizer.Mode
 }
 
 func loadConfig() Config {
 	return Config{
-		UpstreamURL:    getEnv("UPSTREAM_URL", ""),
-		Port:           getEnvInt("PORT", 9881),
-		DataDir:        getEnv("DATA_DIR", "/data"),
-		TTLSeconds:     getEnvInt("TTL_SECONDS", 300),
-		UnitTTLSeconds: getEnvInt("UNIT_TTL_SECONDS", 21600),
-		OptimizerMode:  optimizerModeFromEnv(),
+		UpstreamURL:        getEnv("UPSTREAM_URL", ""),
+		Port:               getEnvInt("PORT", 9881),
+		DataDir:            getEnv("DATA_DIR", "/data"),
+		TTLSeconds:         getEnvInt("TTL_SECONDS", 300),
+		UnitTTLSeconds:     getEnvInt("UNIT_TTL_SECONDS", 21600),
+		UnitIntervalTokens: getEnvInt("UNIT_INTERVAL_TOKENS", 0),
+		OptimizerMode:      optimizerModeFromEnv(),
 	}
 }
 

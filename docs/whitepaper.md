@@ -245,10 +245,10 @@ CacheUnit {
 }
 ```
 
-- `request_end`：一次成功请求的完整 prompt（用户输入结束位置）。长度 = 响应的 `prompt_tokens`。
-- `output_end`：prompt + 模型输出。长度 = `prompt_tokens + completion_tokens`。需要知道客户端如何把 assistant 消息拼回下一轮；如果无法确定，标 `approximate`。
+- `request_end`：一次成功请求的完整 prompt（用户输入结束位置）。长度 = 响应的 `prompt_tokens`，置信度 `exact`。
+- `output_end`：prompt + 模型输出。实现取当前 prompt 中**最后一条 assistant 消息结束处**为字节边界；只有当前 prompt 以父 prompt 为前缀（append-only）时才记录，长度锚定为 `父 prompt_tokens + 父 completion_tokens`，置信度 `anchored`。客户端把 assistant 消息重新拼回时可能重新 token 化，所以不标 `exact`。
 - `common_prefix`：两个请求的公共前缀；长度 ≥ 最小可缓存长度时持久化。DeepSeek 在 `A+B` / `A+C` 之后会持久化 `A`，对应这个类型。
-- `fixed_interval`：长 prompt / 长输出按固定间隔切分；provider 未公开间隔时标 `approximate`。
+- `fixed_interval`：把 prompt 从起始方向按固定 token 间隔切成单元（只取前 `max` 个边界；尾部边界已被精确的 `request_end` 覆盖）。provider 未公开 block size，所以默认关闭，由 `UNIT_INTERVAL_TOKENS` 显式开启，置信度 `approximate`；校准接口用实际命中 token 的整除比例给出 `suggested_block`。
 
 ### 5.2 命中判定
 
@@ -303,20 +303,22 @@ miss_tokens = prompt_tokens - hit_tokens
 
 ### 5.6 校准
 
-每次响应后：
+每次响应后把 `predicted_hit_tokens` 与实际 `prompt_cache_hit_tokens` 一起落库，并记录**命中的是哪种单元**（`predicted_unit_kind`）。`GET /api/sessions/{id}/calibration` 聚合：
 
 ```text
-error = predicted_hit_tokens - actual_prompt_cache_hit_tokens
+coverage      = 有 usage 的 turn 数 / 总 turn 数
+actual_hit_rate / predicted_hit_rate = 命中 token / prompt token
+mean_abs_error_tokens = mean(|predicted - actual|)
+bias_tokens           = mean(predicted - actual)
+hit_accuracy          = (predicted > 0) == (actual > 0) 的比例
+by_kind               = 按单元类型分别统计 over / under / exact
+block_alignment       = actual 命中 token 能被 16/32/64/…/1024 整除的比例
+suggested_block       = 观测到 ≥5 次命中且整除比例 ≥80% 时的候选 block size
 ```
 
-按 provider / model / 单元类型聚合误差，定期调整：
+同时返回 `hints`：覆盖率不足、预测长期偏高/偏低、命中判定不一致时给出直白说明。界面必须显示“这些是 predicted，usage 才是事实”；偏差大时明确写“本地预测不可信”。
 
-- 最小单元长度；
-- 固定间隔；
-- 字节→token 比例；
-- persist_delay。
-
-如果预测长期偏差大，UI 要明确显示“本地预测不可信，以 usage 为准”，而不是继续画一条漂亮但错误的曲线。
+`suggested_block` 只用来决定是否开启 `UNIT_INTERVAL_TOKENS`，不能反过来修改历史 turn。
 
 ---
 
@@ -468,6 +470,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 - `GET /api/sessions/{id}`：session + turns + unit 摘要；
 - `GET /api/turns/{id}`：usage、prompt_diff、byte_diff、cache units；
 - `GET /api/turns/{id}/diff?mode=prompt|bytes|optimized`；
+- `GET /api/sessions/{id}/calibration`：预测 vs actual 校准（已实现）；
 - `GET /api/units?session_id=`：单元时间线；
 - `GET /api/stats/overview`：聚合；
 - `GET /api/events`：SSE 实时 tail。
@@ -542,9 +545,9 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 | session 命中统计落库、unknown 计数 | 已实现 |
 | append-only 会话归属 fast path | 已实现（临时） |
 | 请求前缀 DAG / 分支 | 已实现（基础版） |
-| 缓存单元模型（DeepSeek request_end / common_prefix） | 已实现；固定间隔 / 输出单元待补 |
-| predicted vs actual 校准 | 已记录每 turn 的预测与实际命中 token |
-| prompt-visible diff / 最早分歧 | 已实现 API（`/api/turns/{id}/prompt-diff`），Dashboard 待接入 |
+| 缓存单元模型（request_end / output_end / common_prefix / fixed_interval） | 已实现；fixed_interval 默认关闭，按校准建议开启 |
+| predicted vs actual 校准 | 已实现聚合 API + Dashboard 校准条；记录预测单元类型、MAE、bias、block 对齐 |
+| prompt-visible diff / 最早分歧 | 已实现 API（`/api/turns/{id}/prompt-diff`）+ Dashboard `Prompt` Tab |
 | 安全优化器（S0–S2） | 已实现；默认 off，S2 显式开启且会改变语义 |
 | 三层身份（session / prefix / client） | 设计完成，未实现 |
 | Dashboard 重写 | 未开始 |
@@ -552,7 +555,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 路线：
 
 1. **兼容层**：OpenAI-compatible 路由 / 流式 / usage / passthrough / append-only / 统计。
-2. **算法层**：PromptView、请求 DAG、DeepSeek 单元模型、校准（request_end / common_prefix 已落地）。
+2. **算法层**：PromptView、请求 DAG、DeepSeek 四种缓存单元、校准聚合（已落地；`fixed_interval` 需显式开启）。
 3. **诊断层**：prompt_diff、最早分歧（已实现 API）；cause ranking、Dashboard 接入待补。
 4. **优化层**：S0–S2 已实现；S2 的预览 UI、baseline/unit TTL 校验待补。
 5. **UI**：重写 Dashboard，按“原因 → 证据 → 成本”组织。

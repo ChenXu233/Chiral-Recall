@@ -22,6 +22,8 @@ export interface Turn {
   cache_hit: boolean | null;
   simulated_hit: boolean;
   predicted_hit_tokens: number;
+  predicted_unit_id?: string;
+  predicted_unit_kind?: string;
   optimizer_mode?: string;
   optimizer_reason?: string;
   diff_type: string;
@@ -57,6 +59,51 @@ export interface PromptDiffDivergence {
   char_offset: number;
   old?: string;
   new?: string;
+}
+
+export interface KindCalibration {
+  turns: number;
+  over_turns: number;
+  under_turns: number;
+  exact_turns: number;
+  predicted_hit_tokens: number;
+  actual_hit_tokens: number;
+  abs_error_tokens: number;
+}
+
+export interface Calibration {
+  turns: number;
+  observed_turns: number;
+  predicted_turns: number;
+  hit_turns_predicted: number;
+  hit_turns_actual: number;
+  hit_class_correct: number;
+  exact_turns: number;
+  over_turns: number;
+  under_turns: number;
+  predicted_hit_tokens: number;
+  actual_hit_tokens: number;
+  prompt_tokens: number;
+  abs_error_tokens: number;
+  max_abs_error_tokens: number;
+  coverage: number;
+  actual_hit_rate: number;
+  predicted_hit_rate: number;
+  mean_abs_error_tokens: number;
+  abs_error_ratio: number;
+  bias_tokens: number;
+  bias_ratio: number;
+  hit_accuracy: number;
+  by_kind?: Record<string, KindCalibration>;
+  block_alignment?: Record<string, number>;
+  suggested_block?: number;
+  suggested_block_share?: number;
+  hints?: string[];
+}
+
+export interface CalibrationResponse {
+  session_id: string;
+  calibration: Calibration;
 }
 
 export interface PromptDiffResult {

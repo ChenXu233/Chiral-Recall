@@ -9,6 +9,11 @@ defineProps<{
 const emit = defineEmits<{
   select: [turnNumber: number];
 }>();
+
+function predictionTitle(turn: Turn): string {
+  const kind = turn.predicted_unit_kind || 'unknown unit';
+  return `Predicted ${turn.predicted_hit_tokens} cached tokens from a ${kind} unit`;
+}
 </script>
 
 <template>
@@ -37,8 +42,19 @@ const emit = defineEmits<{
         >
           SIM:{{ t.simulated_hit ? 'HIT' : 'MISS' }}
         </span>
-        <span v-if="t.predicted_hit_tokens" class="pred-badge">
+        <span
+          v-if="t.predicted_hit_tokens"
+          class="pred-badge"
+          :title="predictionTitle(t)"
+        >
           P:{{ t.predicted_hit_tokens }}
+        </span>
+        <span
+          v-if="t.token_usage?.cached_input_tokens"
+          class="actual-badge"
+          title="provider-reported cached tokens"
+        >
+          C:{{ t.token_usage.cached_input_tokens }}
         </span>
       </div>
       <div class="turn-diff-type">{{ t.diff_type || '—' }}</div>
@@ -152,6 +168,15 @@ function isOptimizable(diffType: string): boolean {
   border-radius: 2px;
   background: #d2992233;
   color: #d29922;
+}
+
+.actual-badge {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: #1f6feb33;
+  color: #58a6ff;
 }
 
 .turn-diff-type {

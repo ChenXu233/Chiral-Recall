@@ -97,6 +97,33 @@ func (v *View) Canonical() []byte {
 // if a later request only adds messages, the earlier request's text is a prefix.
 // This is the byte sequence used by the cache-unit model.
 func (v *View) PromptText() []byte {
+	return v.renderPrompt(-1)
+}
+
+// PromptThroughMessage returns PromptText truncated after the message at index
+// (inclusive). It returns nil when the index is out of range. The result is
+// always a byte prefix of PromptText, which is what cache-unit matching needs.
+func (v *View) PromptThroughMessage(index int) []byte {
+	if index < 0 || index >= len(v.Messages) {
+		return nil
+	}
+	return v.renderPrompt(index)
+}
+
+// LastRoleIndex returns the index of the last message with the given role, or
+// -1 when there is none.
+func (v *View) LastRoleIndex(role string) int {
+	for i := len(v.Messages) - 1; i >= 0; i-- {
+		if v.Messages[i].Role == role {
+			return i
+		}
+	}
+	return -1
+}
+
+// renderPrompt renders the full prompt when lastMessage is negative, otherwise
+// it stops after that message index.
+func (v *View) renderPrompt(lastMessage int) []byte {
 	var b bytes.Buffer
 	b.WriteString("provider=")
 	b.WriteString(v.Provider)
@@ -121,7 +148,7 @@ func (v *View) PromptText() []byte {
 	b.WriteString("tool_choice=")
 	b.Write(canonicalJSON(v.ToolChoice))
 	b.WriteByte('\n')
-	for _, message := range v.Messages {
+	for i, message := range v.Messages {
 		b.WriteString("message=")
 		b.WriteString(message.Role)
 		b.WriteByte('\n')
@@ -131,6 +158,9 @@ func (v *View) PromptText() []byte {
 			b.Write(contentText(message.Content))
 		}
 		b.WriteByte('\n')
+		if i == lastMessage {
+			break
+		}
 	}
 	return b.Bytes()
 }
