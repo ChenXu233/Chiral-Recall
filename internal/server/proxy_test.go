@@ -89,13 +89,14 @@ func TestProxyPipeline_NonStreaming(t *testing.T) {
 	session := sessions[0]
 
 	var turn *types.Turn
-	for i := 0; i < 20; i++ {
+	// 回填是异步的，CI 机器（2 核）上可能需要更久，最多等 10s
+	for i := 0; i < 200; i++ {
 		turns, err := sqliteStore.GetSessionTurns(session.ID)
 		if err == nil && len(turns) > 0 {
 			turn = turns[0]
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 	if turn == nil {
 		t.Fatal("expected turn to be backfilled")
@@ -522,7 +523,8 @@ func TestMultiTurnSession(t *testing.T) {
 
 	// Verify turns exist (backfill is async, so we retry)
 	var recordedTurns []*types.Turn
-	for attempt := 0; attempt < 40; attempt++ {
+	// 回填是异步的，CI 机器（2 核）上可能需要更久，最多等 15s
+	for attempt := 0; attempt < 300; attempt++ {
 		recordedTurns, err = sqliteStore.GetSessionTurns(session.ID)
 		if err == nil && len(recordedTurns) >= 3 {
 			break
@@ -646,8 +648,8 @@ func TestProxyPipeline_Streaming(t *testing.T) {
 		t.Errorf("response missing [DONE] marker: %s", string(fullBody))
 	}
 
-	// Wait for async backfill
-	time.Sleep(100 * time.Millisecond)
+	// Wait for async backfill（异步回填，下面再轮询确认）
+	time.Sleep(200 * time.Millisecond)
 
 	sessions, err := sqliteStore.ListSessions(10, 0)
 	if err != nil {
@@ -658,7 +660,7 @@ func TestProxyPipeline_Streaming(t *testing.T) {
 	}
 
 	var recordedTurns []*types.Turn
-	for attempt := 0; attempt < 20; attempt++ {
+	for attempt := 0; attempt < 200; attempt++ {
 		recordedTurns, err = sqliteStore.GetSessionTurns(sessions[0].ID)
 		if err == nil && len(recordedTurns) > 0 {
 			break

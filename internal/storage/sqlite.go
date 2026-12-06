@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -21,6 +22,12 @@ func NewSQLiteStore(path string) (*SQLiteStore, error) {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// 内存库（":memory:" 或 mode=memory）在每个连接上都是独立数据库，
+	// 连接池并发时读写会落到不同的库，表现为“数据写进去了但读不到”。
+	// 限制为单连接即可保证同一份内存库；顺带避免 SQLite 写锁竞争。
+	if strings.HasPrefix(path, ":memory:") || strings.Contains(path, "mode=memory") {
+		db.SetMaxOpenConns(1)
 	}
 	if err := db.Ping(); err != nil {
 		db.Close()
