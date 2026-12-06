@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/cache"
+	"github.com/ChenXu233/Chiral-Recall/internal/promptview"
 	"github.com/ChenXu233/Chiral-Recall/internal/storage"
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
@@ -30,7 +31,7 @@ func setupTestAttributor(t *testing.T) (*Attributor, *cache.RadixTree, *storage.
 func insertTestTurn(t *testing.T, tree *cache.RadixTree, blobs *storage.BlobStore, req *types.Request, sessID string, turnNum int) {
 	t.Helper()
 
-	key := SerializeRequestCanonical(req)
+	key := promptview.FromRequest(req).Canonical()
 	tree.Insert(key, sessID, turnNum, time.Now())
 
 	data, err := json.Marshal(req)

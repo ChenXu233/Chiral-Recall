@@ -74,6 +74,7 @@ func NewProxy(
 		},
 	}
 	if attributor != nil && sqlite != nil {
+		attributor.SetNodeStore(sqlite)
 		attributor.SetNextTurn(func(sessionID string, proposed int) int {
 			turns, err := sqlite.GetSessionTurns(sessionID)
 			if err != nil {
@@ -136,11 +137,12 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	_, simMatchLen := p.tree.LCP(simKey)
 	simulatedHit := simMatchLen >= attrib.DefaultThreshold
 
-	sessionID, turnNumber, isNew, diffType, err := p.attributor.Attribute(req)
+	node, isNew, diffType, err := p.attributor.AttributeNode(req)
 	if err != nil {
 		writeProxyError(w, http.StatusInternalServerError, "attribution failed: "+err.Error())
 		return
 	}
+	sessionID, turnNumber, requestID := node.SessionID, node.TurnNumber, node.RequestID
 
 	if isNew {
 		session := &types.Session{
@@ -215,7 +217,7 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	p.backfill.Add(1)
 	go func() {
 		defer p.backfill.Done()
-		p.backfillTurn(sessionID, turnNumber, provider, rawBodyOrNil(body), forwardBody, fullResponse, simulatedHit, diffType, streaming)
+		p.backfillTurn(sessionID, turnNumber, requestID, provider, rawBodyOrNil(body), forwardBody, fullResponse, simulatedHit, diffType, streaming)
 	}()
 }
 
@@ -325,8 +327,13 @@ func (p *Proxy) upstreamURL(path, rawQuery string) (string, error) {
 	return base.String(), nil
 }
 
-func (p *Proxy) backfillTurn(sessionID string, turnNumber int, provider string, rawBody, forwardBody, fullResponse []byte, simulatedHit bool, diffType string, streaming bool) {
+func (p *Proxy) backfillTurn(sessionID string, turnNumber int, requestID string, provider string, rawBody, forwardBody, fullResponse []byte, simulatedHit bool, diffType string, streaming bool) {
 	res := usage.Parse(provider, fullResponse, streaming)
+	if res.Usage != nil && requestID != "" {
+		if err := p.sqlite.UpdateNodeUsage(requestID, res.Usage.InputTokens, res.Usage.CachedInputTokens, res.Usage.OutputTokens); err != nil {
+			log.Printf("update node usage %s: %v", requestID, err)
+		}
+	}
 
 	if _, err := p.blobs.Save(sessionID, turnNumber, "raw", rawBody); err != nil {
 		log.Printf("save raw blob %s/%d: %v", sessionID, turnNumber, err)

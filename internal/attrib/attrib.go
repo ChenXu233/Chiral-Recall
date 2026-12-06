@@ -4,13 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/cache"
+	"github.com/ChenXu233/Chiral-Recall/internal/lineage"
+	"github.com/ChenXu233/Chiral-Recall/internal/promptview"
 	"github.com/ChenXu233/Chiral-Recall/internal/storage"
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
@@ -39,6 +40,7 @@ type Attributor struct {
 	similarity float64 // n-gram similarity threshold (default 0.80)
 	nextTurn   func(sessionID string, proposed int) int
 	lastTurn   map[string]int
+	nodes      lineage.Store
 }
 
 // New creates an Attributor with default thresholds.
@@ -59,98 +61,194 @@ func (a *Attributor) SetNextTurn(fn func(sessionID string, proposed int) int) {
 	a.nextTurn = fn
 }
 
-// Attribute determines whether req belongs to an existing session or starts a new one.
-// Returns the session ID, the expected turn number, whether it's a new session,
-// a diff type annotation (empty unless Stage 3 matched), and any error.
+// SetNodeStore installs the durable request-DAG store. When nil, the DAG still
+// works in memory via the radix tree leaves, but nodes are not queryable.
+func (a *Attributor) SetNodeStore(store lineage.Store) {
+	a.nodes = store
+}
+
+// Attribute determines whether req belongs to an existing session or starts a
+// new one. It is the compatibility wrapper around AttributeNode.
 func (a *Attributor) Attribute(req *types.Request) (sessionID string, turnNumber int, isNew bool, diffType string, err error) {
+	node, isNew, diffType, err := a.AttributeNode(req)
+	if err != nil {
+		return "", 0, false, "", err
+	}
+	return node.SessionID, node.TurnNumber, isNew, diffType, nil
+}
+
+// AttributeNode places a request in the request-prefix DAG. The prompt view is
+// content-addressed; parent selection prefers an append-only continuation, then
+// the legacy content-set/n-gram fallback for branches, then a new root.
+func (a *Attributor) AttributeNode(req *types.Request) (*types.RequestNode, bool, string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	key := SerializeRequestCanonical(req)
-	candidates, _ := a.tree.LCP(key)
+	view := promptview.FromRequest(req)
+	key := view.Canonical()
+	hash := view.Hash()
 
+	candidates, _ := a.tree.LCP(key)
 	if len(candidates) == 0 {
-		return a.createNewSession(key, req)
+		return a.createRootNode(req, key, hash)
 	}
 
 	// Prefer the most recent leaf when several share the same prefix.
 	sort.SliceStable(candidates, func(i, j int) bool {
 		return candidates[i].TurnNumber > candidates[j].TurnNumber
 	})
-
-	// Fast path: the current request is an append-only continuation of a
-	// previous turn (normal chat growth, tool loops, multi-turn agents). This
-	// must be checked on the raw message prefix, not on an order-insensitive
-	// content-set hash: a normal turn adds assistant/tool messages.
+	latest := make(map[string]int, len(candidates))
 	for _, c := range candidates {
-		prevReq, loadErr := a.loadRequest(c.SessionID, c.TurnNumber)
-		if loadErr != nil {
-			continue
-		}
-		if isAppendOnlyContinuation(prevReq, req) {
-			return a.attributeTo(key, req, c.SessionID, c.TurnNumber+1, "")
+		if c.TurnNumber > latest[c.SessionID] {
+			latest[c.SessionID] = c.TurnNumber
 		}
 	}
 
-	// Stage 2: content-set hash comparison (run for ALL candidates,
-	// including single, to filter out unrelated requests that share
-	// a short JSON prefix).
-	currSet := extractCurrentContentSet(req)
-
+	// Fast path: append-only continuation (normal chat growth, tool loops).
 	for _, c := range candidates {
 		prevReq, loadErr := a.loadRequest(c.SessionID, c.TurnNumber)
 		if loadErr != nil {
 			continue
 		}
-
-		prevSet := extractPreviousContentSet(prevReq)
-		allMatch, mismatchedFields := compareContentSets(currSet, prevSet)
-
-		if allMatch {
-			return a.attributeTo(key, req, c.SessionID, c.TurnNumber+1, "")
-		}
-
-		if len(mismatchedFields) == 1 {
-			// Stage 3: n-gram check on the mismatched segment
-			segA := extractSegment(mismatchedFields[0], prevReq)
-			segB := extractSegment(mismatchedFields[0], req)
-			sim := NGramSimilarity(segA, segB, 5)
-			if sim >= a.similarity {
-				return a.attributeTo(key, req, c.SessionID, c.TurnNumber+1, "dynamic_content")
+		if view.AppendOnly(promptview.FromRequest(prevReq)) {
+			branch := c.BranchID
+			// Extending an older turn is a regeneration/branch, not a normal
+			// continuation; give it its own branch id. Compare against the
+			// floor before allocTurn updates it.
+			if branch == "" || c.TurnNumber < latest[c.SessionID] || c.TurnNumber < a.lastTurn[c.SessionID] {
+				branch = newBranchID(requestIDOf(c), hash)
 			}
+			turn := a.allocTurn(c.SessionID, c.TurnNumber+1)
+			node := a.newNode(c.SessionID, requestIDOf(c), branch, turn, hash)
+			return a.persistNode(req, node, key, false, "")
 		}
-		// < 2 hash matches or n-gram < threshold -> exclude this candidate
 	}
 
-	// No candidate matched — create new session
-	return a.createNewSession(key, req)
+	// Divergence fallback: same content set, or one segment with high n-gram
+	// similarity. This keeps the legacy "same conversation, dynamic content"
+	// behavior while the DAG becomes the primary model.
+	if c, diffType, ok := a.findContentMatch(req, candidates); ok {
+		branch := c.BranchID
+		if branch == "" {
+			branch = branchFor(c.SessionID, c.TurnNumber)
+		}
+		if diffType != "" || c.TurnNumber < latest[c.SessionID] {
+			branch = newBranchID(requestIDOf(c), hash)
+		}
+		turn := a.allocTurn(c.SessionID, c.TurnNumber+1)
+		node := a.newNode(c.SessionID, requestIDOf(c), branch, turn, hash)
+		return a.persistNode(req, node, key, false, diffType)
+	}
+
+	return a.createRootNode(req, key, hash)
 }
 
-// isAppendOnlyContinuation reports whether curr extends prev without changing
-// any previously-sent message. This is the normal shape of a chat turn:
-//
-//	prev: [system, user1]
-//	curr: [system, user1, assistant1, user2]
-//
-// Tool loops are also append-only (assistant tool_use + tool result). Comparing
-// the message prefix exactly is both cheaper and more correct than the
-// order-insensitive content-set hash used by the legacy fallback.
-func isAppendOnlyContinuation(prev, curr *types.Request) bool {
-	if prev.Provider != curr.Provider || prev.Model != curr.Model || prev.System != curr.System {
-		return false
+func (a *Attributor) createRootNode(req *types.Request, key []byte, hash string) (*types.RequestNode, bool, string, error) {
+	sessionID := "sess_" + hash[:15]
+	turn := 1
+	if a.lastTurn == nil {
+		a.lastTurn = make(map[string]int)
 	}
-	if len(curr.Messages) <= len(prev.Messages) {
-		return false
+	a.lastTurn[sessionID] = turn
+	node := &types.RequestNode{
+		RequestID:  requestIDFor(sessionID, turn),
+		SessionID:  sessionID,
+		BranchID:   "br_" + hash[:16],
+		TurnNumber: turn,
+		PromptHash: hash,
+		CreatedAt:  time.Now(),
 	}
-	for i := range prev.Messages {
-		if prev.Messages[i].Role != curr.Messages[i].Role {
-			return false
+	return a.persistNode(req, node, key, true, "")
+}
+
+func (a *Attributor) newNode(sessionID, parentID, branchID string, turn int, hash string) *types.RequestNode {
+	if branchID == "" {
+		branchID = branchFor(sessionID, turn)
+	}
+	return &types.RequestNode{
+		RequestID:  requestIDFor(sessionID, turn),
+		SessionID:  sessionID,
+		ParentID:   parentID,
+		BranchID:   branchID,
+		TurnNumber: turn,
+		PromptHash: hash,
+		CreatedAt:  time.Now(),
+	}
+}
+
+func (a *Attributor) persistNode(req *types.Request, node *types.RequestNode, key []byte, isNew bool, diffType string) (*types.RequestNode, bool, string, error) {
+	if err := a.saveRequest(node.SessionID, node.TurnNumber, key, req); err != nil {
+		return nil, false, "", err
+	}
+	leaf := cache.Leaf{
+		SessionID:  node.SessionID,
+		TurnNumber: node.TurnNumber,
+		RequestID:  node.RequestID,
+		ParentID:   node.ParentID,
+		BranchID:   node.BranchID,
+		LastAccess: time.Now(),
+	}
+	a.tree.InsertNode(key, leaf, time.Now())
+	if a.nodes != nil {
+		if err := a.nodes.SaveNode(node); err != nil {
+			return nil, false, "", err
 		}
-		if !reflect.DeepEqual(prev.Messages[i].Content, curr.Messages[i].Content) {
-			return false
+	}
+	return node, isNew, diffType, nil
+}
+
+func (a *Attributor) allocTurn(sessionID string, proposed int) int {
+	if a.nextTurn != nil {
+		proposed = a.nextTurn(sessionID, proposed)
+	}
+	if last := a.lastTurn[sessionID]; last >= proposed {
+		proposed = last + 1
+	}
+	a.lastTurn[sessionID] = proposed
+	return proposed
+}
+
+func (a *Attributor) findContentMatch(req *types.Request, candidates []cache.Leaf) (cache.Leaf, string, bool) {
+	currSet := extractCurrentContentSet(req)
+	for _, c := range candidates {
+		prevReq, loadErr := a.loadRequest(c.SessionID, c.TurnNumber)
+		if loadErr != nil {
+			continue
+		}
+		prevSet := extractPreviousContentSet(prevReq)
+		allMatch, mismatchedFields := compareContentSets(currSet, prevSet)
+		if allMatch {
+			return c, "", true
+		}
+		if len(mismatchedFields) == 1 {
+			segA := extractSegment(mismatchedFields[0], prevReq)
+			segB := extractSegment(mismatchedFields[0], req)
+			if NGramSimilarity(segA, segB, 5) >= a.similarity {
+				return c, "dynamic_content", true
+			}
 		}
 	}
-	return true
+	return cache.Leaf{}, "", false
+}
+
+func requestIDOf(c cache.Leaf) string {
+	if c.RequestID != "" {
+		return c.RequestID
+	}
+	return requestIDFor(c.SessionID, c.TurnNumber)
+}
+
+func requestIDFor(sessionID string, turn int) string {
+	suffix := strings.TrimPrefix(sessionID, "sess_")
+	return fmt.Sprintf("req_%s_%d", suffix, turn)
+}
+
+func branchFor(sessionID string, turn int) string {
+	return "br_" + hashString(fmt.Sprintf("%s:%d", sessionID, turn))[:16]
+}
+
+func newBranchID(parentID, promptHash string) string {
+	return "br_" + hashString(parentID + ":" + promptHash)[:16]
 }
 
 // ---------------------------------------------------------------------------
@@ -357,45 +455,6 @@ func extractSegment(field string, req *types.Request) string {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-// createNewSession generates a fresh session entry in the tree and blob store.
-func (a *Attributor) createNewSession(key []byte, req *types.Request) (sessionID string, turnNumber int, isNew bool, diffType string, err error) {
-	sessionID = fmt.Sprintf("sess_%x", sha256.Sum256(key))[:20]
-	turnNumber = 1
-	isNew = true
-	diffType = ""
-	if a.lastTurn == nil {
-		a.lastTurn = make(map[string]int)
-	}
-	a.lastTurn[sessionID] = turnNumber
-
-	a.tree.Insert(key, sessionID, turnNumber, time.Now())
-
-	if saveErr := a.saveRequest(sessionID, turnNumber, key, req); saveErr != nil {
-		return "", 0, false, "", saveErr
-	}
-	return sessionID, turnNumber, isNew, diffType, nil
-}
-
-// attributeTo associates the request with an existing session.
-func (a *Attributor) attributeTo(key []byte, req *types.Request, sessID string, nextTurn int, dt string) (sessionID string, turnNumber int, isNew bool, diffType string, err error) {
-	if a.nextTurn != nil {
-		nextTurn = a.nextTurn(sessID, nextTurn)
-	}
-	// Async backfills may not have reached SQLite yet; keep an in-memory floor
-	// so a fast regeneration cannot reuse a turn number already handed out.
-	if last := a.lastTurn[sessID]; last >= nextTurn {
-		nextTurn = last + 1
-	}
-	a.lastTurn[sessID] = nextTurn
-
-	a.tree.Insert(key, sessID, nextTurn, time.Now())
-
-	if saveErr := a.saveRequest(sessID, nextTurn, key, req); saveErr != nil {
-		return "", 0, false, "", saveErr
-	}
-	return sessID, nextTurn, false, dt, nil
-}
 
 // saveRequest persists both the canonical key and the full request JSON.
 func (a *Attributor) saveRequest(sessionID string, turnNumber int, key []byte, req *types.Request) error {

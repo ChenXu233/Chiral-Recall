@@ -91,7 +91,19 @@ func (s *SQLiteStore) migrate() error {
 		cached_input_tokens INTEGER,
 		cache_creation_input_tokens INTEGER
 	);`
-	for _, stmt := range []string{sessions, turns} {
+	requests := `CREATE TABLE IF NOT EXISTS requests (
+		request_id TEXT PRIMARY KEY,
+		session_id TEXT NOT NULL,
+		parent_id TEXT,
+		branch_id TEXT NOT NULL,
+		turn_number INTEGER NOT NULL,
+		prompt_hash TEXT NOT NULL,
+		prompt_tokens INTEGER DEFAULT 0,
+		cache_hit_tokens INTEGER DEFAULT 0,
+		output_tokens INTEGER DEFAULT 0,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	);`
+	for _, stmt := range []string{sessions, turns, requests} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return err
 		}
@@ -118,6 +130,8 @@ func (s *SQLiteStore) migrate() error {
 	for _, stmt := range []string{
 		`CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, turn_number);`,
+		`CREATE INDEX IF NOT EXISTS idx_requests_session ON requests(session_id, turn_number);`,
+		`CREATE INDEX IF NOT EXISTS idx_requests_parent ON requests(parent_id);`,
 	} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return err
@@ -351,4 +365,75 @@ func (s *SQLiteStore) UpdateTurnCacheHit(turnID string, hit bool, tokenUsage *ty
 		hit, inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens, turnID,
 	)
 	return err
+}
+
+// SaveNode inserts or replaces a request-DAG node.
+func (s *SQLiteStore) SaveNode(node *types.RequestNode) error {
+	created := node.CreatedAt
+	if created.IsZero() {
+		created = time.Now()
+	}
+	_, err := s.db.Exec(
+		`INSERT OR REPLACE INTO requests
+		 (request_id, session_id, parent_id, branch_id, turn_number, prompt_hash,
+		  prompt_tokens, cache_hit_tokens, output_tokens, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		node.RequestID, node.SessionID, node.ParentID, node.BranchID, node.TurnNumber,
+		node.PromptHash, node.PromptTokens, node.CacheHitTokens, node.OutputTokens, created,
+	)
+	return err
+}
+
+// GetNode loads one request-DAG node.
+func (s *SQLiteStore) GetNode(requestID string) (*types.RequestNode, error) {
+	row := s.db.QueryRow(
+		`SELECT request_id, session_id, parent_id, branch_id, turn_number, prompt_hash,
+		        prompt_tokens, cache_hit_tokens, output_tokens, created_at
+		 FROM requests WHERE request_id = ?`, requestID,
+	)
+	node := &types.RequestNode{}
+	err := row.Scan(
+		&node.RequestID, &node.SessionID, &node.ParentID, &node.BranchID, &node.TurnNumber,
+		&node.PromptHash, &node.PromptTokens, &node.CacheHitTokens, &node.OutputTokens, &node.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return node, nil
+}
+
+// UpdateNodeUsage records the usage that arrived after the response.
+func (s *SQLiteStore) UpdateNodeUsage(requestID string, promptTokens, cacheHitTokens, outputTokens int) error {
+	_, err := s.db.Exec(
+		`UPDATE requests SET prompt_tokens = ?, cache_hit_tokens = ?, output_tokens = ?
+		 WHERE request_id = ?`,
+		promptTokens, cacheHitTokens, outputTokens, requestID,
+	)
+	return err
+}
+
+// ListSessionNodes returns all request nodes for a session in turn order.
+func (s *SQLiteStore) ListSessionNodes(sessionID string) ([]*types.RequestNode, error) {
+	rows, err := s.db.Query(
+		`SELECT request_id, session_id, parent_id, branch_id, turn_number, prompt_hash,
+		        prompt_tokens, cache_hit_tokens, output_tokens, created_at
+		 FROM requests WHERE session_id = ? ORDER BY turn_number ASC`, sessionID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var nodes []*types.RequestNode
+	for rows.Next() {
+		node := &types.RequestNode{}
+		if err := rows.Scan(
+			&node.RequestID, &node.SessionID, &node.ParentID, &node.BranchID, &node.TurnNumber,
+			&node.PromptHash, &node.PromptTokens, &node.CacheHitTokens, &node.OutputTokens, &node.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes, rows.Err()
 }

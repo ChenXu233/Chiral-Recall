@@ -234,8 +234,8 @@ func TestNormalMultiTurnStaysOneSession(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"id": "chatcmpl-multi",
 			"usage": map[string]interface{}{
-				"prompt_tokens": 1200,
-				"completion_tokens": 100,
+				"prompt_tokens":         1200,
+				"completion_tokens":     100,
 				"prompt_tokens_details": map[string]interface{}{"cached_tokens": 800},
 			},
 		})
@@ -446,3 +446,55 @@ func TestBranchDoesNotOverwriteExistingTurn(t *testing.T) {
 	}
 }
 
+func TestRequestNodesPersisted(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","usage":{"prompt_tokens":1000,"completion_tokens":10,"prompt_cache_hit_tokens":768,"prompt_cache_miss_tokens":232}}`))
+	}))
+	defer upstream.Close()
+
+	blobs := storage.NewBlobStore(t.TempDir())
+	store, err := storage.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := cache.New()
+	proxy := NewProxy(attrib.New(tree, blobs), tree, blobs, store, optimizer.New(), ProxyConfig{
+		UpstreamURL: upstream.URL,
+		TTL:         time.Hour,
+	})
+	t.Cleanup(func() { _ = store.Close() })
+	t.Cleanup(proxy.WaitForBackfill)
+	server := httptest.NewServer(NewHandler(proxy, nil, nil))
+	defer server.Close()
+
+	payloads := []string{
+		`{"model":"deepseek-chat","messages":[{"role":"system","content":"sys"},{"role":"user","content":"u1"}]}`,
+		`{"model":"deepseek-chat","messages":[{"role":"system","content":"sys"},{"role":"user","content":"u1"},{"role":"assistant","content":"a1"},{"role":"user","content":"u2"}]}`,
+	}
+	for _, payload := range payloads {
+		resp, body := postJSON(t, server.URL+"/v1/chat/completions", payload, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("request failed: %d %s", resp.StatusCode, body)
+		}
+	}
+	proxy.WaitForBackfill()
+
+	sessions, err := store.ListSessions(10, 0)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("expected 1 session, got %d (%v)", len(sessions), err)
+	}
+	nodes, err := store.ListSessionNodes(sessions[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 2 {
+		t.Fatalf("expected 2 request nodes, got %d", len(nodes))
+	}
+	if nodes[0].ParentID != "" || nodes[1].ParentID != nodes[0].RequestID {
+		t.Fatalf("parent chain mismatch: %+v", nodes)
+	}
+	if nodes[1].PromptTokens != 1000 || nodes[1].CacheHitTokens != 768 || nodes[1].OutputTokens != 10 {
+		t.Fatalf("node usage not updated: %+v", nodes[1])
+	}
+}

@@ -6,19 +6,19 @@ import (
 
 // Session represents a recorded proxy session with cache diagnostics.
 type Session struct {
-	ID          string    `json:"id"`
-	Provider    string    `json:"provider"`
-	Model       string    `json:"model"`
-	TurnCount   int       `json:"turn_count"`
-	CacheHits   int       `json:"cache_hits"`
-	CacheMisses int       `json:"cache_misses"`
-	CacheUnknown int      `json:"cache_unknown"`
-	InputTokens int       `json:"input_tokens"`
-	OutputTokens int      `json:"output_tokens"`
-	CachedInputTokens int `json:"cached_input_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID                       string    `json:"id"`
+	Provider                 string    `json:"provider"`
+	Model                    string    `json:"model"`
+	TurnCount                int       `json:"turn_count"`
+	CacheHits                int       `json:"cache_hits"`
+	CacheMisses              int       `json:"cache_misses"`
+	CacheUnknown             int       `json:"cache_unknown"`
+	InputTokens              int       `json:"input_tokens"`
+	OutputTokens             int       `json:"output_tokens"`
+	CachedInputTokens        int       `json:"cached_input_tokens"`
+	CacheCreationInputTokens int       `json:"cache_creation_input_tokens"`
+	CreatedAt                time.Time `json:"created_at"`
+	UpdatedAt                time.Time `json:"updated_at"`
 }
 
 // Turn represents a single request-response turn within a session.

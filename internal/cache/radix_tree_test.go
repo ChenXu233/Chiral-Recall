@@ -55,7 +55,7 @@ func TestRemoveExpired(t *testing.T) {
 	now := time.Now()
 
 	tree.Insert([]byte("key1"), "ses_001", 1, now.Add(-10*time.Minute)) // old
-	tree.Insert([]byte("key2"), "ses_002", 1, now)                       // recent
+	tree.Insert([]byte("key2"), "ses_002", 1, now)                      // recent
 
 	removed := tree.RemoveExpired(5*time.Minute, now) // TTL=5min
 	if removed != 1 {

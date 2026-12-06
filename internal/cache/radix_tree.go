@@ -10,6 +10,9 @@ import (
 type Leaf struct {
 	SessionID  string
 	TurnNumber int
+	RequestID  string
+	ParentID   string
+	BranchID   string
 	LastAccess time.Time
 }
 
@@ -73,14 +76,21 @@ func collectLeaves(n *node) []Leaf {
 
 // Insert adds or updates a key in the tree.
 func (t *RadixTree) Insert(key []byte, sessionID string, turnNumber int, now time.Time) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	leaf := &Leaf{
+	t.InsertNode(key, Leaf{
 		SessionID:  sessionID,
 		TurnNumber: turnNumber,
 		LastAccess: now,
+	}, now)
+}
+
+// InsertNode adds or updates a key with full request-DAG metadata.
+func (t *RadixTree) InsertNode(key []byte, leaf Leaf, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if leaf.LastAccess.IsZero() {
+		leaf.LastAccess = now
 	}
-	t.root = t.insertRec(t.root, key, leaf)
+	t.root = t.insertRec(t.root, key, &leaf)
 }
 
 func (t *RadixTree) insertRec(n *node, remaining []byte, leaf *Leaf) *node {

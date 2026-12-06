@@ -6,7 +6,7 @@ import (
 
 // Request is the internal standard format for both OpenAI and Anthropic.
 type Request struct {
-	Provider   string          // "openai" | "anthropic"
+	Provider   string // "openai" | "anthropic"
 	Model      string
 	System     string
 	Messages   []Message
