@@ -545,7 +545,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 | 缓存单元模型（DeepSeek request_end / common_prefix） | 已实现；固定间隔 / 输出单元待补 |
 | predicted vs actual 校准 | 已记录每 turn 的预测与实际命中 token |
 | prompt-visible diff / 最早分歧 | 已实现 API（`/api/turns/{id}/prompt-diff`），Dashboard 待接入 |
-| 安全优化器（S0–S2） | 设计完成；旧实现默认关闭 |
+| 安全优化器（S0–S2） | 已实现；默认 off，S2 显式开启且会改变语义 |
 | 三层身份（session / prefix / client） | 设计完成，未实现 |
 | Dashboard 重写 | 未开始 |
 
@@ -554,7 +554,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 1. **兼容层**：OpenAI-compatible 路由 / 流式 / usage / passthrough / append-only / 统计。
 2. **算法层**：PromptView、请求 DAG、DeepSeek 单元模型、校准（request_end / common_prefix 已落地）。
 3. **诊断层**：prompt_diff、最早分歧（已实现 API）；cause ranking、Dashboard 接入待补。
-4. **优化层**：S0–S2、预览、tool 配对校验。
+4. **优化层**：S0–S2 已实现；S2 的预览 UI、baseline/unit TTL 校验待补。
 5. **UI**：重写 Dashboard，按“原因 → 证据 → 成本”组织。
 
 明确的 non-goals：

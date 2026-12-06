@@ -47,7 +47,8 @@ type ProxyConfig struct {
 	UpstreamURL     string
 	TTL             time.Duration
 	UnitTTL         time.Duration
-	EnableOptimizer bool
+	OptimizerMode   optimizer.Mode
+	EnableOptimizer bool // legacy flag: true maps to S2 when OptimizerMode is empty
 }
 
 // NewProxy creates a fully initialized Proxy with the given dependencies.
@@ -171,27 +172,36 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var optimizedReq *types.Request
-	if p.config.EnableOptimizer {
+	optimizerMode := ""
+	optimizerReason := ""
+	if mode := p.optimizerMode(); mode != optimizer.ModeOff {
 		var baseline *types.Request
-		turns, _ := p.sqlite.GetSessionTurns(sessionID)
-		for i := len(turns) - 1; i >= 0; i-- {
-			if turns[i].CacheHit == nil || !*turns[i].CacheHit {
-				continue
+		if mode != optimizer.ModeS0 {
+			turns, _ := p.sqlite.GetSessionTurns(sessionID)
+			for i := len(turns) - 1; i >= 0; i-- {
+				if turns[i].CacheHit == nil || !*turns[i].CacheHit {
+					continue
+				}
+				blobData, err := p.blobs.Load(sessionID, turns[i].TurnNumber, "raw")
+				if err != nil {
+					continue
+				}
+				decoded, err := adapter.Decode(provider, blobData)
+				if err == nil {
+					baseline = decoded
+				}
+				break
 			}
-			blobData, err := p.blobs.Load(sessionID, turns[i].TurnNumber, "raw")
-			if err != nil {
-				continue
-			}
-			decoded, err := adapter.Decode(provider, blobData)
-			if err == nil {
-				baseline = decoded
-			}
-			break
 		}
-		if baseline != nil {
-			optimizedReq = p.optimizer.Optimize(req, baseline)
+		var preview optimizer.Preview
+		optimizedReq, preview = p.optimizer.Apply(req, baseline, mode)
+		optimizerReason = preview.Reason
+		if preview.Applied {
+			optimizerMode = string(mode)
+			optimizerReason = preview.Risk
+			log.Printf("optimizer mode=%s applied tools=%d messages=%d risk=%s", mode, preview.ReorderedTools, preview.AppendedMessages, preview.Risk)
 		} else {
-			optimizedReq = p.optimizer.ColdStart(req)
+			log.Printf("optimizer mode=%s skipped: %s", mode, preview.Reason)
 		}
 	}
 
@@ -230,7 +240,7 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	p.backfill.Add(1)
 	go func() {
 		defer p.backfill.Done()
-		p.backfillTurn(sessionID, turnNumber, requestID, node.ParentID, provider, req.Model, rawBodyOrNil(body), forwardBody, fullResponse, promptBytes, simulatedHit, predictedHitTokens, diffType, streaming)
+		p.backfillTurn(sessionID, turnNumber, requestID, node.ParentID, provider, req.Model, rawBodyOrNil(body), forwardBody, fullResponse, promptBytes, simulatedHit, predictedHitTokens, optimizerMode, optimizerReason, diffType, streaming)
 	}()
 }
 
@@ -238,6 +248,16 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 // Useful for graceful shutdown and deterministic tests.
 func (p *Proxy) WaitForBackfill() {
 	p.backfill.Wait()
+}
+
+func (p *Proxy) optimizerMode() optimizer.Mode {
+	if p.config.OptimizerMode != "" {
+		return p.config.OptimizerMode
+	}
+	if p.config.EnableOptimizer {
+		return optimizer.ModeS2
+	}
+	return optimizer.ModeOff
 }
 
 // ServeHTTP makes Proxy usable as the catch-all handler.
@@ -340,7 +360,7 @@ func (p *Proxy) upstreamURL(path, rawQuery string) (string, error) {
 	return base.String(), nil
 }
 
-func (p *Proxy) backfillTurn(sessionID string, turnNumber int, requestID, parentID, provider, model string, rawBody, forwardBody, fullResponse, promptBytes []byte, simulatedHit bool, predictedHitTokens int, diffType string, streaming bool) {
+func (p *Proxy) backfillTurn(sessionID string, turnNumber int, requestID, parentID, provider, model string, rawBody, forwardBody, fullResponse, promptBytes []byte, simulatedHit bool, predictedHitTokens int, optimizerMode, optimizerReason, diffType string, streaming bool) {
 	res := usage.Parse(provider, fullResponse, streaming)
 	if res.Usage != nil && requestID != "" {
 		if err := p.sqlite.UpdateNodeUsage(requestID, res.Usage.InputTokens, res.Usage.CachedInputTokens, res.Usage.OutputTokens); err != nil {
@@ -394,6 +414,8 @@ func (p *Proxy) backfillTurn(sessionID string, turnNumber int, requestID, parent
 		CacheHit:           res.CacheHit(),
 		SimulatedHit:       simulatedHit,
 		PredictedHitTokens: predictedHitTokens,
+		OptimizerMode:      optimizerMode,
+		OptimizerReason:    optimizerReason,
 		DiffType:           dt,
 		TokenUsage:         res.Usage,
 	}

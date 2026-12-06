@@ -2,103 +2,144 @@ package optimizer
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
+	"github.com/ChenXu233/Chiral-Recall/internal/adapter"
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
-// Test 1: Structure mapping — field order matches baseline
-func TestOptimizerStructureMapping(t *testing.T) {
-	baseline := &types.Request{
-		Model:  "gpt-4",
-		System: "You are helpful",
-		Messages: []types.Message{
-			{Role: "user", Content: "Hello"},
-		},
-		Params: []types.Param{
-			{Key: "temperature", Value: json.RawMessage(`0.7`)},
-		},
+func decodeOptimizer(t *testing.T, body string) *types.Request {
+	t.Helper()
+	req, err := adapter.Decode("openai", []byte(body))
+	if err != nil {
+		t.Fatal(err)
 	}
+	return req
+}
 
-	current := &types.Request{
-		Messages: []types.Message{
-			{Role: "user", Content: "Write code"},
-		},
-		System: "You are helpful",
-		Model:  "gpt-4",
-		Params: []types.Param{
-			{Key: "max_tokens", Value: json.RawMessage(`100`)},
-			{Key: "temperature", Value: json.RawMessage(`0.7`)},
-		},
+func toolNames(tools []types.Tool) []string {
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Name)
 	}
+	return names
+}
 
-	opt := New()
-	result := opt.Optimize(current, baseline)
-
-	// Field order should match baseline (Model, System, Messages, Params)
-	// but params content should preserve max_tokens (just moved in order)
-	if result.Model != "gpt-4" {
-		t.Fatal("model changed")
+func TestParseMode(t *testing.T) {
+	for _, value := range []string{"off", "s0", "s1", "s2"} {
+		if _, err := ParseMode(value); err != nil {
+			t.Fatalf("%s should parse: %v", value, err)
+		}
 	}
-	if len(result.Params) != 2 {
-		t.Fatal("params count changed")
-	}
-	// temperature should be before max_tokens now (matching baseline order)
-	if result.Params[0].Key != "temperature" {
-		t.Fatalf("expected temperature first, got %s", result.Params[0].Key)
+	if _, err := ParseMode("s3"); err == nil {
+		t.Fatal("s3 must be rejected")
 	}
 }
 
-// Test 2: Cold-start fallback — deterministic ordering
-func TestColdStartOrdering(t *testing.T) {
-	req := &types.Request{
-		Model:    "gpt-4",
-		Messages: []types.Message{{Role: "user", Content: "Hello"}},
-		System:   "Be helpful",
-		Params: []types.Param{
-			{Key: "temperature", Value: json.RawMessage(`0.7`)},
-		},
-		Tools: []types.Tool{
-			{Name: "write_file"},
-			{Name: "read_file"},
-		},
-	}
-
-	opt := New()
-	result := opt.ColdStart(req)
-
-	// Field order: Messages, Model, Params, System, Tools (lexicographic)
-	// Tools should be sorted: read_file, write_file
-	if result.Tools[0].Name != "read_file" {
-		t.Fatalf("expected read_file first, got %s", result.Tools[0].Name)
+func TestS0Noop(t *testing.T) {
+	current := decodeOptimizer(t, `{"model":"m","messages":[{"role":"user","content":"u"}]}`)
+	result, preview := New().Apply(current, nil, ModeS0)
+	if result != current || preview.Applied || preview.Changed {
+		t.Fatalf("S0 must be a no-op: %+v", preview)
 	}
 }
 
-// Test 3: Dynamic content append — changed messages appended as new user messages
-func TestDynamicContentAppend(t *testing.T) {
-	baseline := &types.Request{
-		Messages: []types.Message{
-			{Role: "user", Content: "Today is 2026-07-23, help me"},
-		},
+func TestS1ReorderTools(t *testing.T) {
+	baseline := decodeOptimizer(t, `{"model":"m","messages":[{"role":"user","content":"u"}],"tools":[{"type":"function","function":{"name":"b","parameters":{}}},{"type":"function","function":{"name":"a","parameters":{}}}]}`)
+	current := decodeOptimizer(t, `{"model":"m","messages":[{"role":"user","content":"u"}],"tools":[{"type":"function","function":{"name":"a","parameters":{}}},{"type":"function","function":{"name":"b","parameters":{}}},{"type":"function","function":{"name":"c","parameters":{}}}]}`)
+	result, preview := New().Apply(current, baseline, ModeS1)
+	if !preview.Applied || preview.ReorderedTools == 0 {
+		t.Fatalf("expected tool reorder: %+v", preview)
 	}
+	got := strings.Join(toolNames(result.Tools), ",")
+	if got != "b,a,c" {
+		t.Fatalf("expected b,a,c, got %s", got)
+	}
+}
 
-	current := &types.Request{
-		Messages: []types.Message{
-			{Role: "user", Content: "Today is 2026-07-24, help me"},
-		},
+func TestS2AppendsChangedTail(t *testing.T) {
+	baseline := decodeOptimizer(t, `{"model":"m","messages":[{"role":"system","content":"s"},{"role":"user","content":"u1"},{"role":"assistant","content":"a1"},{"role":"user","content":"old"}]}`)
+	current := decodeOptimizer(t, `{"model":"m","messages":[{"role":"system","content":"s"},{"role":"user","content":"u1"},{"role":"assistant","content":"a1"},{"role":"user","content":"new"}]}`)
+	result, preview := New().Apply(current, baseline, ModeS2)
+	if !preview.Applied || preview.AppendedMessages != 1 {
+		t.Fatalf("expected appended tail: %+v", preview)
 	}
+	if len(result.Messages) != len(baseline.Messages)+1 {
+		t.Fatalf("unexpected message count: %d", len(result.Messages))
+	}
+	last := result.Messages[len(result.Messages)-1]
+	if last.Content != "new" {
+		t.Fatalf("unexpected last message: %+v", last)
+	}
+}
 
-	opt := New()
-	result := opt.Optimize(current, baseline)
+func TestS2AppendOnlyNoop(t *testing.T) {
+	baseline := decodeOptimizer(t, `{"model":"m","messages":[{"role":"user","content":"u1"}]}`)
+	current := decodeOptimizer(t, `{"model":"m","messages":[{"role":"user","content":"u1"},{"role":"assistant","content":"a1"},{"role":"user","content":"u2"}]}`)
+	result, preview := New().Apply(current, baseline, ModeS2)
+	if preview.Applied || result != current {
+		t.Fatalf("append-only should not be rewritten: %+v", preview)
+	}
+}
 
-	// Baseline prefix restored (upstream cache hit), current's changed content appended
-	if len(result.Messages) != 2 {
-		t.Fatalf("expected 2 messages, got %d", len(result.Messages))
+func TestS2RefusesEarlierDivergence(t *testing.T) {
+	baseline := decodeOptimizer(t, `{"model":"m","messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"},{"role":"user","content":"old"}]}`)
+	current := decodeOptimizer(t, `{"model":"m","messages":[{"role":"user","content":"CHANGED"},{"role":"assistant","content":"b"},{"role":"user","content":"new"}]}`)
+	_, preview := New().Apply(current, baseline, ModeS2)
+	if preview.Applied {
+		t.Fatalf("must refuse earlier divergence: %+v", preview)
 	}
-	if result.Messages[0].Content != "Today is 2026-07-23, help me" {
-		t.Fatalf("expected baseline content restored at [0], got %v", result.Messages[0].Content)
+}
+
+func TestS2RefusesToolSetChange(t *testing.T) {
+	baseline := decodeOptimizer(t, `{"model":"m","messages":[{"role":"user","content":"old"}],"tools":[{"type":"function","function":{"name":"a","parameters":{}}}]}`)
+	current := decodeOptimizer(t, `{"model":"m","messages":[{"role":"user","content":"new"}],"tools":[{"type":"function","function":{"name":"b","parameters":{}}}]}`)
+	_, preview := New().Apply(current, baseline, ModeS2)
+	if preview.Applied {
+		t.Fatalf("must refuse tool set change: %+v", preview)
 	}
-	if result.Messages[1].Content != "Today is 2026-07-24, help me" {
-		t.Fatalf("expected current content appended at [1], got %v", result.Messages[1].Content)
+}
+
+func TestS2RefusesBrokenToolPair(t *testing.T) {
+	baseline := decodeOptimizer(t, `{"model":"m","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"user","content":"old"}]}`)
+	current := decodeOptimizer(t, `{"model":"m","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"user","content":"new"}]}`)
+	_, preview := New().Apply(current, baseline, ModeS2)
+	if preview.Applied {
+		t.Fatalf("must refuse dangling tool_call: %+v", preview)
+	}
+}
+
+func TestS2PreservesToolCalls(t *testing.T) {
+	baseline := decodeOptimizer(t, `{"model":"m","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"result"},{"role":"user","content":"old"}]}`)
+	current := decodeOptimizer(t, `{"model":"m","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"result"},{"role":"user","content":"new"}]}`)
+	result, preview := New().Apply(current, baseline, ModeS2)
+	if !preview.Applied {
+		t.Fatalf("expected apply: %+v", preview)
+	}
+	encoded, err := adapter.Encode(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Messages []map[string]json.RawMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decoded.Messages[0]["tool_calls"]; !ok {
+		t.Fatalf("tool_calls lost: %s", encoded)
+	}
+	if _, ok := decoded.Messages[1]["tool_call_id"]; !ok {
+		t.Fatalf("tool_call_id lost: %s", encoded)
+	}
+}
+
+func TestS2RefusesModelChange(t *testing.T) {
+	baseline := decodeOptimizer(t, `{"model":"m","messages":[{"role":"user","content":"old"}]}`)
+	current := decodeOptimizer(t, `{"model":"m2","messages":[{"role":"user","content":"new"}]}`)
+	_, preview := New().Apply(current, baseline, ModeS2)
+	if preview.Applied {
+		t.Fatalf("must refuse model change: %+v", preview)
 	}
 }

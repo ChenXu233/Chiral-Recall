@@ -87,6 +87,8 @@ func (s *SQLiteStore) migrate() error {
 		cache_hit BOOLEAN,
 		simulated_hit BOOLEAN NOT NULL DEFAULT 0,
 		predicted_hit_tokens INTEGER DEFAULT 0,
+		optimizer_mode TEXT,
+		optimizer_reason TEXT,
 		diff_type TEXT,
 		input_tokens INTEGER,
 		output_tokens INTEGER,
@@ -141,6 +143,12 @@ func (s *SQLiteStore) migrate() error {
 		return err
 	}
 	if err := s.addColumnIfMissing("turns", "predicted_hit_tokens", "INTEGER DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.addColumnIfMissing("turns", "optimizer_mode", "TEXT"); err != nil {
+		return err
+	}
+	if err := s.addColumnIfMissing("turns", "optimizer_reason", "TEXT"); err != nil {
 		return err
 	}
 
@@ -278,11 +286,12 @@ func (s *SQLiteStore) AppendTurn(turn *types.Turn) error {
 
 	_, err = tx.Exec(
 		`INSERT INTO turns (id, session_id, turn_number, timestamp, cache_hit, simulated_hit,
-		                   predicted_hit_tokens, diff_type, input_tokens, output_tokens,
-		                   cached_input_tokens, cache_creation_input_tokens)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                   predicted_hit_tokens, optimizer_mode, optimizer_reason, diff_type,
+		                   input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		turn.ID, turn.SessionID, turn.TurnNumber, now, turn.CacheHit, turn.SimulatedHit,
-		turn.PredictedHitTokens, turn.DiffType, inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens,
+		turn.PredictedHitTokens, turn.OptimizerMode, turn.OptimizerReason, turn.DiffType,
+		inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens,
 	)
 	if err != nil {
 		return err
@@ -331,8 +340,8 @@ func (s *SQLiteStore) AppendTurn(turn *types.Turn) error {
 func (s *SQLiteStore) GetSessionTurns(sessionID string) ([]*types.Turn, error) {
 	rows, err := s.db.Query(
 		`SELECT id, session_id, turn_number, timestamp, cache_hit, simulated_hit,
-		        predicted_hit_tokens, diff_type, input_tokens, output_tokens,
-		        cached_input_tokens, cache_creation_input_tokens
+		        predicted_hit_tokens, optimizer_mode, optimizer_reason, diff_type,
+		        input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens
 		 FROM turns WHERE session_id = ? ORDER BY turn_number ASC`, sessionID,
 	)
 	if err != nil {
@@ -347,7 +356,8 @@ func (s *SQLiteStore) GetSessionTurns(sessionID string) ([]*types.Turn, error) {
 		var inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens sql.NullInt64
 		if err := rows.Scan(
 			&t.ID, &t.SessionID, &t.TurnNumber, &t.Timestamp,
-			&cacheHit, &t.SimulatedHit, &t.PredictedHitTokens, &t.DiffType,
+			&cacheHit, &t.SimulatedHit, &t.PredictedHitTokens,
+			&t.OptimizerMode, &t.OptimizerReason, &t.DiffType,
 			&inputTokens, &outputTokens, &cachedInputTokens, &cacheCreationInputTokens,
 		); err != nil {
 			return nil, err

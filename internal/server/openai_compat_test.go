@@ -656,3 +656,76 @@ func TestPromptDiffAPI(t *testing.T) {
 		t.Fatalf("expected prompt_equal=false, got %s", body)
 	}
 }
+
+func TestOptimizerS2AppendsChangedTail(t *testing.T) {
+	var bodies []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(data))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","usage":{"prompt_tokens":1000,"completion_tokens":10,"prompt_cache_hit_tokens":1000,"prompt_cache_miss_tokens":0}}`))
+	}))
+	defer upstream.Close()
+
+	blobs := storage.NewBlobStore(t.TempDir())
+	store, err := storage.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := cache.New()
+	proxy := NewProxy(attrib.New(tree, blobs), tree, blobs, store, optimizer.New(), ProxyConfig{
+		UpstreamURL:   upstream.URL,
+		TTL:           time.Hour,
+		UnitTTL:       time.Hour,
+		OptimizerMode: optimizer.ModeS2,
+	})
+	t.Cleanup(func() { _ = store.Close() })
+	t.Cleanup(proxy.WaitForBackfill)
+	server := httptest.NewServer(NewHandler(proxy, nil, nil))
+	defer server.Close()
+
+	system := strings.Repeat("system ", 60)
+	payload1 := `{"model":"deepseek-chat","messages":[{"role":"system","content":"` + system + `"},{"role":"user","content":"old question"}]}`
+	payload2 := `{"model":"deepseek-chat","messages":[{"role":"system","content":"` + system + `"},{"role":"user","content":"new question"}]}`
+
+	resp, body := postJSON(t, server.URL+"/v1/chat/completions", payload1, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("turn1 failed: %d %s", resp.StatusCode, body)
+	}
+	sessions, err := store.ListSessions(10, 0)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("expected 1 session, got %d (%v)", len(sessions), err)
+	}
+	waitForTurns(t, store, sessions[0].ID, 1)
+
+	resp, body = postJSON(t, server.URL+"/v1/chat/completions", payload2, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("turn2 failed: %d %s", resp.StatusCode, body)
+	}
+	turns := waitForTurns(t, store, sessions[0].ID, 2)
+
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 upstream bodies, got %d", len(bodies))
+	}
+	var forwarded struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(bodies[1]), &forwarded); err != nil {
+		t.Fatal(err)
+	}
+	if len(forwarded.Messages) != 3 {
+		t.Fatalf("expected baseline prefix + new tail (3 messages), got %d: %s", len(forwarded.Messages), bodies[1])
+	}
+	if forwarded.Messages[1].Content != "old question" || forwarded.Messages[2].Content != "new question" {
+		t.Fatalf("unexpected optimized messages: %+v", forwarded.Messages)
+	}
+	if turns[1].OptimizerMode != "s2" || turns[1].OptimizerReason == "" {
+		t.Fatalf("optimizer outcome not recorded: %+v", turns[1])
+	}
+	if _, err := blobs.Load(sessions[0].ID, 2, "optimized"); err != nil {
+		t.Fatalf("expected optimized blob: %v", err)
+	}
+}

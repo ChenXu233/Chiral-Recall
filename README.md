@@ -13,7 +13,7 @@ Chiral-Recall 是一个 LLM API 反向代理，专门诊断 **prompt 前缀缓�
 - **兼容层**：已实现。`/v1/chat/completions` 诊断、全路径 passthrough、流式转发、DeepSeek / OpenAI / Anthropic usage 解析、append-only 会话归属、会话命中统计。
 - **算法层**：分阶段实现中。请求前缀 DAG 与 DeepSeek 缓存单元模型（request_end / common_prefix）已落地；prompt-visible diff 与安全优化器仍是设计。见 [docs/whitepaper.md](docs/whitepaper.md)。
 - **Dashboard**：仍是原型；前端重写尚未开始。
-- **优化器**：实验性，默认关闭；当前实现会重排 / 追加消息，可能改变语义，只建议用于诊断对比。
+- **优化器**：安全等级 S0–S2 已实现，默认 `off`。S1 只重排 tools；S2 保留 baseline 消息前缀并追加变化尾部，会改变语义，需显式开启。
 
 > 重要：本地预测是**预测**，不是事实。实际命中一律以响应 usage 为准；两者不一致时，Dashboard 应显示误差，而不是隐藏。
 
@@ -64,7 +64,7 @@ LLM 提供商通常只复用从 prompt 开头开始的连续 token 前缀：
 | DeepSeek 缓存单元模型（request_end / common_prefix） | 🟡 已实现，固定间隔/输出单元待补 |
 | 预测命中 vs actual 校准 | ✅ 已记录每 turn 误差 |
 | prompt-visible diff / 最早分歧 | ✅ API 已实现，Dashboard 待接入 |
-| 安全优化器（S0–S2） | 🧭 设计完成；旧实现默认关闭 |
+| 安全优化器（S0–S2） | ✅ 已实现；默认 off，S2 会改变语义 |
 | Dashboard 重写 | ⏳ 未开始 |
 
 ---
@@ -138,7 +138,8 @@ client = Anthropic(base_url="http://localhost:9881")
 | `DATA_DIR` | `/data` | SQLite + blob 存储目录 |
 | `TTL_SECONDS` | `300` | **本地 radix tree** 的 TTL；不是 DeepSeek 的缓存 TTL |
 | `UNIT_TTL_SECONDS` | `21600` | 本地缓存单元模型的 TTL（DeepSeek best-effort，默认 6 小时） |
-| `ENABLE_OPTIMIZER` | `false` | 实验性优化器；会改变转发内容，建议只用于对比诊断 |
+| `OPTIMIZER_MODE` | `off` | `off` / `s0` / `s1` / `s2`；S2 会保留 baseline 前缀并追加尾部，改变语义 |
+| `ENABLE_OPTIMIZER` | `false` | 已废弃；true 映射到 `OPTIMIZER_MODE=s2` |
 
 > DeepSeek 的缓存 TTL 由 provider 决定（通常几小时到几天，best-effort），不要用 `TTL_SECONDS` 去对齐它。
 >

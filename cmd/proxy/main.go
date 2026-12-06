@@ -33,8 +33,8 @@ var (
 
 func main() {
 	cfg := loadConfig()
-	if cfg.EnableOptimizer {
-		log.Println("WARNING: ENABLE_OPTIMIZER is experimental; it can rewrite messages and change conversation semantics")
+	if cfg.OptimizerMode != optimizer.ModeOff {
+		log.Printf("WARNING: optimizer mode %s is enabled; S2 can rewrite the message prefix and change conversation semantics", cfg.OptimizerMode)
 	}
 
 	// Initialize storage directories.
@@ -63,10 +63,10 @@ func main() {
 		sqliteStore,
 		opt,
 		server.ProxyConfig{
-			UpstreamURL:     cfg.UpstreamURL,
-			TTL:             time.Duration(cfg.TTLSeconds) * time.Second,
-			UnitTTL:         time.Duration(cfg.UnitTTLSeconds) * time.Second,
-			EnableOptimizer: cfg.EnableOptimizer,
+			UpstreamURL:   cfg.UpstreamURL,
+			TTL:           time.Duration(cfg.TTLSeconds) * time.Second,
+			UnitTTL:       time.Duration(cfg.UnitTTLSeconds) * time.Second,
+			OptimizerMode: cfg.OptimizerMode,
 		},
 	)
 
@@ -119,23 +119,36 @@ func main() {
 
 // Config holds the application configuration loaded from environment variables.
 type Config struct {
-	UpstreamURL     string
-	Port            int
-	DataDir         string
-	TTLSeconds      int
-	UnitTTLSeconds  int
-	EnableOptimizer bool
+	UpstreamURL    string
+	Port           int
+	DataDir        string
+	TTLSeconds     int
+	UnitTTLSeconds int
+	OptimizerMode  optimizer.Mode
 }
 
 func loadConfig() Config {
 	return Config{
-		UpstreamURL:     getEnv("UPSTREAM_URL", ""),
-		Port:            getEnvInt("PORT", 9881),
-		DataDir:         getEnv("DATA_DIR", "/data"),
-		TTLSeconds:      getEnvInt("TTL_SECONDS", 300),
-		UnitTTLSeconds:  getEnvInt("UNIT_TTL_SECONDS", 21600),
-		EnableOptimizer: getEnvBool("ENABLE_OPTIMIZER", false),
+		UpstreamURL:    getEnv("UPSTREAM_URL", ""),
+		Port:           getEnvInt("PORT", 9881),
+		DataDir:        getEnv("DATA_DIR", "/data"),
+		TTLSeconds:     getEnvInt("TTL_SECONDS", 300),
+		UnitTTLSeconds: getEnvInt("UNIT_TTL_SECONDS", 21600),
+		OptimizerMode:  optimizerModeFromEnv(),
 	}
+}
+
+func optimizerModeFromEnv() optimizer.Mode {
+	mode, err := optimizer.ParseMode(getEnv("OPTIMIZER_MODE", ""))
+	if err != nil {
+		log.Printf("invalid OPTIMIZER_MODE: %v; using off", err)
+		return optimizer.ModeOff
+	}
+	if mode == optimizer.ModeOff && getEnvBool("ENABLE_OPTIMIZER", false) {
+		log.Println("ENABLE_OPTIMIZER is deprecated; mapping it to OPTIMIZER_MODE=s2")
+		return optimizer.ModeS2
+	}
+	return mode
 }
 
 func getEnv(key, fallback string) string {

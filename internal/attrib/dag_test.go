@@ -1,6 +1,7 @@
 package attrib
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -105,5 +106,24 @@ func TestRequestPrefixDAG(t *testing.T) {
 
 	if root.CreatedAt.IsZero() || time.Since(root.CreatedAt) > time.Minute {
 		t.Fatalf("unexpected created_at: %v", root.CreatedAt)
+	}
+}
+
+func TestChangedLastMessageSameSession(t *testing.T) {
+	blobs := storage.NewBlobStore(t.TempDir())
+	tree := cache.New()
+	a := New(tree, blobs)
+	system := "system " + strings.Repeat("x", 400)
+	req1 := dagRequest(t, `{"model":"deepseek-chat","messages":[{"role":"system","content":"`+system+`"},{"role":"user","content":"old question"}]}`)
+	if _, _, _, err := a.AttributeNode(req1); err != nil {
+		t.Fatal(err)
+	}
+	req2 := dagRequest(t, `{"model":"deepseek-chat","messages":[{"role":"system","content":"`+system+`"},{"role":"user","content":"new question"}]}`)
+	node, isNew, dt, err := a.AttributeNode(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if isNew {
+		t.Fatalf("changed last message should stay in session: %+v dt=%s", node, dt)
 	}
 }
