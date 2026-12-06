@@ -20,6 +20,8 @@
 master:
   push:
     - name: master 构建
+      # GitHub 同步凭据（密钥仓库）
+      imports: https://cnb.cool/ChenXu233/secrets/-/blob/main/github-sync.yml
       env:
         GOPROXY: https://goproxy.cn,direct
       stages:
@@ -40,10 +42,10 @@ master:
           settings:
             target_url: https://github.com/ChenXu233/Chiral-Recall.git
             auth_type: https
-            username: ChenXu233
+            username: ${GITHUB_USERNAME}
             password: ${GITHUB_TOKEN}
             branch: master
-            force: true
+            force: "true"
 
 # ------------------------------------------------------------
 # 兜底配置：其他分支 + 所有 tag
@@ -67,6 +69,8 @@ $:
 
   tag_push:
     - name: 发版
+      # GitHub 同步凭据（密钥仓库）
+      imports: https://cnb.cool/ChenXu233/secrets/-/blob/main/github-sync.yml
       # Docker 相关操作需要 dind + docker cli
       services:
         - docker
@@ -152,7 +156,7 @@ $:
           settings:
             target_url: https://github.com/ChenXu233/Chiral-Recall.git
             auth_type: https
-            username: ChenXu233
+            username: ${GITHUB_USERNAME}
             password: ${GITHUB_TOKEN}
-            push_tags: true
-            force: true
+            push_tags: "true"
+            force: "true"
