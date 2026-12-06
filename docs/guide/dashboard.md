@@ -13,7 +13,7 @@
 
 - **左侧**：会话列表。每个会话显示 Session ID、Provider、Model、Turn 数、命中率。
 - **右上**：Turn 时间线。每个 Turn 显示编号、HIT / MISS / UNKNOWN、SIM 预测、diff 类型。
-- **右下**：Diff 面板。`Raw vs Prev` 展示当前请求与上一轮的原始字节 diff；如果优化器生成了优化后请求，会出现 `Optimized` Tab。
+- **右下**：Diff 面板。`Raw vs Prev` 展示当前请求与上一轮的原始字节 diff；`Prompt` 展示 prompt-visible diff（分类、最早分歧、变更字段）；如果优化器生成了优化后请求，会出现 `Optimized` Tab。
 
 ## 怎么读这些字段
 
@@ -22,6 +22,7 @@
 | **HIT / MISS** | 上游 usage 里 `cached_tokens > 0` 为 HIT，usage 存在但为 0 为 MISS | 没有 usage 时显示 UNKNOWN，不要当 MISS |
 | **SIM:HIT / SIM:MISS** | 本地 radix tree 的预测 | 只是预测；当前实现仍基于 LCP，不是 DeepSeek 的缓存单元模型 |
 | **diff_type** | 字节级 diff 的分类 | 目前是证据层，不是最终原因；`http_only`（顶层 key 顺序 / 空白）不等于缓存 Miss |
+| **Prompt** | prompt-visible diff 的分类与最早分歧 | `append_only` 表示只追加；`http_only` 表示只有 HTTP 字节变化；`provider_side` 需要结合 actual usage 判断 |
 | **Hit Rate** | 会话内 HIT / (HIT + MISS) | 全是 UNKNOWN 时显示 `—`，不再是 0.0% |
 | **+N / -N / N lines** | diff 行数统计 | 行数多不代表 Miss 严重，最早分歧才重要 |
 

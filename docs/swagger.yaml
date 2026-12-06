@@ -104,6 +104,34 @@ paths:
           description: raw blob not found
           schema:
             type: string
+  /api/turns/{id}/prompt-diff:
+    get:
+      description: Get prompt-visible diff and earliest divergence
+      produces:
+        - application/json
+      tags:
+        - turns
+      summary: Get prompt diff
+      parameters:
+        - type: string
+          description: 'Turn ID (format: sessionID_turnNumber)'
+          name: id
+          in: path
+          required: true
+      responses:
+        '200':
+          description: OK (null when there is no previous turn)
+          schema:
+            $ref: '#/definitions/promptdiff.Result'
+            x-nullable: true
+        '400':
+          description: invalid turn id
+          schema:
+            type: string
+        '404':
+          description: blob or session not found
+          schema:
+            type: string
 definitions:
   diff.DiffResult:
     type: object
@@ -159,3 +187,33 @@ definitions:
         type: integer
       cache_creation_input_tokens:
         type: integer
+  promptdiff.Divergence:
+    type: object
+    properties:
+      path:
+        type: string
+      message_index:
+        type: integer
+      tool_index:
+        type: integer
+      char_offset:
+        type: integer
+      old:
+        type: string
+      new:
+        type: string
+  promptdiff.Result:
+    type: object
+    properties:
+      kind:
+        type: string
+      first_divergence:
+        $ref: '#/definitions/promptdiff.Divergence'
+      changes:
+        type: array
+        items:
+          type: string
+      prompt_equal:
+        type: boolean
+      raw_equal:
+        type: boolean

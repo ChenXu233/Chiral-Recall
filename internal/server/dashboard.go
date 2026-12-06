@@ -6,7 +6,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ChenXu233/Chiral-Recall/internal/adapter"
 	"github.com/ChenXu233/Chiral-Recall/internal/diff"
+	"github.com/ChenXu233/Chiral-Recall/internal/promptdiff"
+	"github.com/ChenXu233/Chiral-Recall/internal/promptview"
 	"github.com/ChenXu233/Chiral-Recall/internal/storage"
 )
 
@@ -30,6 +33,8 @@ func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
 		d.handleSessionDetail(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/optimized-diff"):
 		d.handleOptimizedDiff(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/prompt-diff"):
+		d.handlePromptDiff(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/turns/"):
 		d.handleTurnDiff(w, r)
 	default:
@@ -183,4 +188,72 @@ func (d *Dashboard) handleOptimizedDiff(w http.ResponseWriter, r *http.Request) 
 	result := diff.GenerateDiff(rawBlob, optBlob)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
+}
+
+// handlePromptDiff returns the prompt-visible diff for a turn. It follows the
+// DAG parent when available so a branch is compared with the turn it actually
+// extends, not blindly with turnNumber-1.
+func (d *Dashboard) handlePromptDiff(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/api/turns/")
+	turnID := strings.TrimSuffix(path, "/prompt-diff")
+	parts := strings.Split(turnID, "_")
+	if len(parts) < 2 {
+		http.Error(w, "invalid turn id", http.StatusBadRequest)
+		return
+	}
+	turnNum, err := strconv.Atoi(parts[len(parts)-1])
+	if err != nil {
+		http.Error(w, "invalid turn number", http.StatusBadRequest)
+		return
+	}
+	sessionID := strings.Join(parts[:len(parts)-1], "_")
+
+	session, err := d.sqlite.GetSession(sessionID)
+	if err != nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+
+	prevTurn := turnNum - 1
+	requestID := "req_" + strings.TrimPrefix(sessionID, "sess_") + "_" + strconv.Itoa(turnNum)
+	if node, err := d.sqlite.GetNode(requestID); err == nil && node.ParentID != "" {
+		if parent, err := d.sqlite.GetNode(node.ParentID); err == nil {
+			prevTurn = parent.TurnNumber
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if prevTurn <= 0 || prevTurn == turnNum {
+		_, _ = w.Write([]byte("null"))
+		return
+	}
+
+	prevRaw, err := d.blobs.Load(sessionID, prevTurn, "raw")
+	if err != nil {
+		http.Error(w, "previous turn blob not found", http.StatusNotFound)
+		return
+	}
+	currRaw, err := d.blobs.Load(sessionID, turnNum, "raw")
+	if err != nil {
+		http.Error(w, "current turn blob not found", http.StatusNotFound)
+		return
+	}
+	prevReq, err := adapter.Decode(session.Provider, prevRaw)
+	if err != nil {
+		http.Error(w, "decode previous request: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	currReq, err := adapter.Decode(session.Provider, currRaw)
+	if err != nil {
+		http.Error(w, "decode current request: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	result := promptdiff.Compare(
+		promptview.FromRequest(prevReq),
+		promptview.FromRequest(currReq),
+		prevRaw,
+		currRaw,
+	)
+	_ = json.NewEncoder(w).Encode(result)
 }

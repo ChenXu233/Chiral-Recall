@@ -583,3 +583,76 @@ func itoa(n int) string {
 	}
 	return string(digits)
 }
+
+func TestPromptDiffAPI(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","usage":{"prompt_tokens":1000,"completion_tokens":10,"prompt_cache_hit_tokens":800,"prompt_cache_miss_tokens":200}}`))
+	}))
+	defer upstream.Close()
+
+	blobs := storage.NewBlobStore(t.TempDir())
+	store, err := storage.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := cache.New()
+	proxy := NewProxy(attrib.New(tree, blobs), tree, blobs, store, optimizer.New(), ProxyConfig{
+		UpstreamURL: upstream.URL,
+		TTL:         time.Hour,
+		UnitTTL:     time.Hour,
+	})
+	t.Cleanup(func() { _ = store.Close() })
+	t.Cleanup(proxy.WaitForBackfill)
+	server := httptest.NewServer(NewHandler(proxy, NewDashboard(store, blobs), nil))
+	defer server.Close()
+
+	system := strings.Repeat("system ", 40)
+	payloads := []string{
+		`{"model":"deepseek-chat","messages":[{"role":"system","content":"` + system + `"},{"role":"user","content":"u1"}]}`,
+		`{"model":"deepseek-chat","messages":[{"role":"system","content":"` + system + `"},{"role":"user","content":"u1"},{"role":"assistant","content":"a1"},{"role":"user","content":"u2"}]}`,
+	}
+	for _, payload := range payloads {
+		resp, body := postJSON(t, server.URL+"/v1/chat/completions", payload, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("request failed: %d %s", resp.StatusCode, body)
+		}
+	}
+	proxy.WaitForBackfill()
+
+	sessions, err := store.ListSessions(10, 0)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("expected 1 session, got %d (%v)", len(sessions), err)
+	}
+	sid := sessions[0].ID
+
+	resp, err := http.Get(server.URL + "/api/turns/" + sid + "_1/prompt-diff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "null\n" && string(body) != "null" {
+		t.Fatalf("turn1 prompt diff should be null, got %q", body)
+	}
+
+	resp, err = http.Get(server.URL + "/api/turns/" + sid + "_2/prompt-diff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("prompt diff failed: %d %s", resp.StatusCode, body)
+	}
+	var result map[string]interface{}
+	if err := json.Unmarshal(body, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["kind"] != "append_only" {
+		t.Fatalf("expected append_only, got %s", body)
+	}
+	if result["prompt_equal"] != false {
+		t.Fatalf("expected prompt_equal=false, got %s", body)
+	}
+}

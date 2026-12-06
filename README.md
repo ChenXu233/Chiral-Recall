@@ -63,7 +63,7 @@ LLM 提供商通常只复用从 prompt 开头开始的连续 token 前缀：
 | 请求前缀 DAG / 分支 | ✅ 已实现 |
 | DeepSeek 缓存单元模型（request_end / common_prefix） | 🟡 已实现，固定间隔/输出单元待补 |
 | 预测命中 vs actual 校准 | ✅ 已记录每 turn 误差 |
-| prompt-visible diff / 最早分歧 | 🧭 设计完成 |
+| prompt-visible diff / 最早分歧 | ✅ API 已实现，Dashboard 待接入 |
 | 安全优化器（S0–S2） | 🧭 设计完成；旧实现默认关闭 |
 | Dashboard 重写 | ⏳ 未开始 |
 
@@ -154,7 +154,8 @@ client = Anthropic(base_url="http://localhost:9881")
 | `POST` | `/v1/messages` | Anthropic 诊断入口 |
 | `GET` | `/api/sessions` | 会话列表（当前最多 50 条） |
 | `GET` | `/api/sessions/{id}` | 会话 + turns |
-| `GET` | `/api/turns/{id}/diff` | turn 间 diff；无 diff 时返回 `null` |
+| `GET` | `/api/turns/{id}/diff` | turn 间字节 diff；无 diff 时返回 `null` |
+| `GET` | `/api/turns/{id}/prompt-diff` | prompt-visible diff + 最早分歧；无上一轮时返回 `null` |
 | `GET` | `/api/turns/{id}/optimized-diff` | raw vs optimized；未优化时返回 `null` |
 | `GET` | `/health` | 健康检查 |
 | 其他 | `/*` | 原样透传到 `UPSTREAM_URL` |

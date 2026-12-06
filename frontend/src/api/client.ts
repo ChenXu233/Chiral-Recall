@@ -1,6 +1,6 @@
 import createClient from 'openapi-fetch';
 import type { paths } from './schema';
-import type { Session, SessionDetail, DiffResult } from '../types';
+import type { Session, SessionDetail, DiffResult, PromptDiffResult } from '../types';
 
 export const client = createClient<paths>({
   baseUrl: '',
@@ -37,4 +37,11 @@ export async function fetchOptimizedDiff(sessionId: string, turnNumber: number):
   });
   if (error) return null;
   return (data as DiffResult | undefined) ?? null;
+}
+
+export async function fetchPromptDiff(sessionId: string, turnNumber: number): Promise<PromptDiffResult | null> {
+  const turnId = `${sessionId}_${turnNumber}`;
+  const resp = await fetch(`/api/turns/${encodeURIComponent(turnId)}/prompt-diff`);
+  if (!resp.ok) return null;
+  return (await resp.json()) as PromptDiffResult | null;
 }

@@ -463,6 +463,17 @@ func isOnlyDynamicPatterns(text string) bool {
 	return strings.TrimSpace(buf.String()) == ""
 }
 
+// ContainsDynamicPattern reports whether s contains a known dynamic token
+// (timestamp, UUID, session id, epoch ms).
+func ContainsDynamicPattern(s string) bool {
+	return matchesAnyDynamicPattern(s)
+}
+
+// NormalizeDynamicText removes known dynamic tokens for comparison.
+func NormalizeDynamicText(s string) string {
+	return normalizeDynamic(s)
+}
+
 func matchesAnyDynamicPattern(word string) bool {
 	for _, pat := range dynamicPatterns {
 		if pat.MatchString(word) {

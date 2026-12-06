@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
-import type { Session, SessionDetail, DiffResult } from '../types';
-import { client, fetchOptimizedDiff } from '../api/client';
+import type { Session, SessionDetail, DiffResult, PromptDiffResult } from '../types';
+import { client, fetchOptimizedDiff, fetchPromptDiff } from '../api/client';
 import SessionList from '../components/SessionList.vue';
 import TurnTimeline from '../components/TurnTimeline.vue';
 import DiffViewer from '../components/DiffViewer.vue';
+import PromptDiffViewer from '../components/PromptDiffViewer.vue';
 
 const sessions = ref<Session[]>([]);
 const selectedSessionId = ref('');
@@ -12,14 +13,16 @@ const sessionDetail = ref<SessionDetail | null>(null);
 const selectedTurnNumber = ref(0);
 const diff = ref<DiffResult | null>(null);
 const optimizedDiff = ref<DiffResult | null>(null);
+const promptDiff = ref<PromptDiffResult | null>(null);
 const loadingDiff = ref(false);
-const activeTab = ref<'raw' | 'optimized'>('raw');
+const activeTab = ref<'raw' | 'optimized' | 'prompt'>('raw');
 
 async function onSessionSelect(id: string) {
   selectedSessionId.value = id;
   selectedTurnNumber.value = 0;
   diff.value = null;
   optimizedDiff.value = null;
+  promptDiff.value = null;
   const { data, error } = await client.GET('/api/sessions/{id}', {
     params: { path: { id } },
   });
@@ -34,6 +37,7 @@ async function onTurnSelect(turnNumber: number) {
   selectedTurnNumber.value = turnNumber;
   diff.value = null;
   optimizedDiff.value = null;
+  promptDiff.value = null;
   loadingDiff.value = true;
   const turnId = `${selectedSessionId.value}_${turnNumber}`;
   const { data, error } = await client.GET('/api/turns/{id}/diff', {
@@ -44,10 +48,16 @@ async function onTurnSelect(turnNumber: number) {
   } else {
     diff.value = (data as DiffResult | undefined) ?? null;
   }
-  // Fetch optimized diff in parallel
-  optimizedDiff.value = await fetchOptimizedDiff(selectedSessionId.value, turnNumber);
-  // Auto-switch to optimized tab if optimization was applied
-  if (optimizedDiff.value) {
+  // Fetch prompt-visible and optimized diffs in parallel.
+  const [prompt, optimized] = await Promise.all([
+    fetchPromptDiff(selectedSessionId.value, turnNumber),
+    fetchOptimizedDiff(selectedSessionId.value, turnNumber),
+  ]);
+  promptDiff.value = prompt;
+  optimizedDiff.value = optimized;
+  if (promptDiff.value && !promptDiff.value.prompt_equal) {
+    activeTab.value = 'prompt';
+  } else if (optimizedDiff.value) {
     activeTab.value = 'optimized';
   } else {
     activeTab.value = 'raw';
@@ -98,6 +108,12 @@ onMounted(async () => {
                 @click="activeTab = 'raw'"
               >Raw vs Prev</button>
               <button
+                v-if="promptDiff"
+                class="tab-btn"
+                :class="{ active: activeTab === 'prompt' }"
+                @click="activeTab = 'prompt'"
+              >Prompt</button>
+              <button
                 v-if="optimizedDiff"
                 class="tab-btn"
                 :class="{ active: activeTab === 'optimized' }"
@@ -107,6 +123,11 @@ onMounted(async () => {
             <DiffViewer
               v-if="activeTab === 'raw'"
               :diff="diff"
+              :loading="loadingDiff"
+            />
+            <PromptDiffViewer
+              v-else-if="activeTab === 'prompt'"
+              :diff="promptDiff"
               :loading="loadingDiff"
             />
             <DiffViewer

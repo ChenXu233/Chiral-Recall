@@ -197,6 +197,35 @@ func (v *View) CommonPrefixLen(other *View) int {
 	return i
 }
 
+// CanonicalJSON returns deterministic JSON for a raw/interface value.
+func CanonicalJSON(value interface{}) []byte {
+	return canonicalJSON(value)
+}
+
+// MessageEqual reports whether two messages have the same prompt-visible role
+// and content (object key order normalized).
+func MessageEqual(a, b types.Message) bool {
+	return messagesEqual(a, b)
+}
+
+// ContentText returns the prompt-visible text for a message content value.
+func ContentText(value interface{}) string {
+	return string(contentText(value))
+}
+
+// ToolDefinition returns the canonical JSON of a tool definition.
+func ToolDefinition(tool types.Tool) []byte {
+	if definition := canonicalJSON(tool.Raw); len(definition) > 0 {
+		return definition
+	}
+	return canonicalJSON(map[string]interface{}{"name": tool.Name, "schema": tool.Schema})
+}
+
+// ToolDefinitionsEqual compares two tool definitions after canonicalization.
+func ToolDefinitionsEqual(a, b types.Tool) bool {
+	return bytes.Equal(ToolDefinition(a), ToolDefinition(b))
+}
+
 func messagesEqual(a, b types.Message) bool {
 	if a.Role != b.Role {
 		return false

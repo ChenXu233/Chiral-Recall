@@ -47,3 +47,20 @@ export interface SessionDetail {
   session: Session;
   turns: Turn[];
 }
+
+export interface PromptDiffDivergence {
+  path: string;
+  message_index?: number;
+  tool_index?: number;
+  char_offset: number;
+  old?: string;
+  new?: string;
+}
+
+export interface PromptDiffResult {
+  kind: string;
+  first_divergence?: PromptDiffDivergence;
+  changes?: string[];
+  prompt_equal: boolean;
+  raw_equal: boolean;
+}
