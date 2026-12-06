@@ -1,6 +1,8 @@
 package cache
 
 import (
+	"strconv"
+	"sync"
 	"time"
 )
 
@@ -22,6 +24,7 @@ type node struct {
 // RadixTree is a compressed prefix tree supporting insert, lookup,
 // longest-common-prefix (LCP) matching, and TTL-based eviction.
 type RadixTree struct {
+	mu   sync.RWMutex
 	root *node
 	size int
 }
@@ -70,6 +73,8 @@ func collectLeaves(n *node) []Leaf {
 
 // Insert adds or updates a key in the tree.
 func (t *RadixTree) Insert(key []byte, sessionID string, turnNumber int, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	leaf := &Leaf{
 		SessionID:  sessionID,
 		TurnNumber: turnNumber,
@@ -145,6 +150,8 @@ func (t *RadixTree) insertRec(n *node, remaining []byte, leaf *Leaf) *node {
 
 // Lookup performs an exact key lookup. Returns the session data and true if found.
 func (t *RadixTree) Lookup(key []byte) (sessionID string, turnNumber int, ok bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	n := t.root
 	remaining := key
 
@@ -183,10 +190,30 @@ func (t *RadixTree) Lookup(key []byte) (sessionID string, turnNumber int, ok boo
 }
 
 // LCP finds the longest common prefix of the given key in the tree.
-// Returns all leaves under the deepest matching node and the match length.
+// It returns every leaf whose key is a prefix of the search key (ancestors),
+// plus leaves under the deepest matching node (the previous subtree). This is
+// required for branch detection: a regeneration request extends an older turn,
+// not the latest one, so the older leaf must remain a candidate.
 func (t *RadixTree) LCP(key []byte) (candidates []Leaf, matchLen int) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if len(key) == 0 {
+		return nil, 0
+	}
+
 	n := t.root
 	depth := 0
+	seen := make(map[string]bool)
+	add := func(leaves []Leaf) {
+		for _, leaf := range leaves {
+			id := leaf.SessionID + "\x00" + strconv.Itoa(leaf.TurnNumber)
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			candidates = append(candidates, leaf)
+		}
+	}
 
 	for depth < len(key) {
 		child, exists := n.children[key[depth]]
@@ -197,29 +224,41 @@ func (t *RadixTree) LCP(key []byte) (candidates []Leaf, matchLen int) {
 				return nil, 0
 			}
 			// Matched something — collect leaves from current node.
-			return collectLeaves(n), depth
+			add(collectLeaves(n))
+			return candidates, depth
 		}
 
 		common := commonPrefixLen(child.prefix, key[depth:])
 
 		if common < len(child.prefix) {
 			// Partial match on child's prefix — deepest match is here.
+			// Collect all leaves under the parent, not only the matched child:
+			// a sibling can be an older branch root that the current request
+			// extends (regeneration), and it must remain a candidate.
 			depth += common
-			return collectLeaves(child), depth
+			add(collectLeaves(n))
+			return candidates, depth
 		}
 
-		// Full match on child's prefix — go deeper.
+		// Full match on child's prefix — go deeper. The child itself may
+		// terminate an earlier request, so add its leaf before descending.
 		depth += common
 		n = child
+		if n.leaf != nil {
+			add([]Leaf{*n.leaf})
+		}
 	}
 
 	// Exhausted the search key — collect all leaves from deepest node.
-	return collectLeaves(n), depth
+	add(collectLeaves(n))
+	return candidates, depth
 }
 
 // RemoveExpired removes all leaves whose LastAccess + ttl is before now.
 // Returns the number of removed entries.
 func (t *RadixTree) RemoveExpired(ttl time.Duration, now time.Time) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	removed := 0
 	t.root = t.removeExpiredRec(t.root, ttl, now, &removed)
 	t.size -= removed
@@ -257,5 +296,7 @@ func (t *RadixTree) removeExpiredRec(n *node, ttl time.Duration, now time.Time, 
 
 // Len returns the number of entries (leaves) in the tree.
 func (t *RadixTree) Len() int {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	return t.size
 }

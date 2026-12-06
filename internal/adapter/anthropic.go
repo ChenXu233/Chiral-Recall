@@ -52,6 +52,14 @@ func decodeAnthropic(raw []byte) (*types.Request, error) {
 		req.Tools = tools
 	}
 
+	// Streaming flag. Keep "stream" in Params so re-encoding stays byte-faithful.
+	if rawStream, ok := fieldMap["stream"]; ok {
+		var stream bool
+		if err := json.Unmarshal(rawStream, &stream); err == nil {
+			req.Stream = stream
+		}
+	}
+
 	// Params: everything NOT in the known set, in order
 	knownKeys := map[string]bool{
 		"model": true, "system": true, "messages": true, "tools": true,

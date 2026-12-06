@@ -124,7 +124,7 @@ func (d *Dashboard) handleTurnDiff(w http.ResponseWriter, r *http.Request) {
 
 	if turnNum <= 1 {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"diff": nil, "message": "first turn, no previous to diff against"})
+		_, _ = w.Write([]byte("null"))
 		return
 	}
 
@@ -176,10 +176,7 @@ func (d *Dashboard) handleOptimizedDiff(w http.ResponseWriter, r *http.Request) 
 	optBlob, err := d.blobs.Load(sessionID, turnNum, "optimized")
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"diff":    nil,
-			"message": "no optimization applied",
-		})
+		_, _ = w.Write([]byte("null"))
 		return
 	}
 

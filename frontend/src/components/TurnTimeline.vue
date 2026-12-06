@@ -27,9 +27,9 @@ const emit = defineEmits<{
         <span class="turn-number">#{{ t.turn_number }}</span>
         <span
           class="cache-badge"
-          :class="t.cache_hit ? 'hit' : 'miss'"
+          :class="t.cache_hit === null ? 'unknown' : (t.cache_hit ? 'hit' : 'miss')"
         >
-          {{ t.cache_hit ? 'HIT' : 'MISS' }}
+          {{ t.cache_hit === null ? 'UNKNOWN' : (t.cache_hit ? 'HIT' : 'MISS') }}
         </span>
         <span
           class="sim-badge"
@@ -117,6 +117,11 @@ function isOptimizable(diffType: string): boolean {
 .cache-badge.miss {
   background: #da3633;
   color: #ffffff;
+}
+
+.cache-badge.unknown {
+  background: #30363d;
+  color: #8b949e;
 }
 
 .sim-badge {

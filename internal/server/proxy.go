@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/adapter"
@@ -17,7 +20,10 @@ import (
 	"github.com/ChenXu233/Chiral-Recall/internal/optimizer"
 	"github.com/ChenXu233/Chiral-Recall/internal/storage"
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
+	"github.com/ChenXu233/Chiral-Recall/internal/usage"
 )
+
+const maxDiagnosticBody = 64 << 20 // 64 MiB
 
 // Proxy is the core request pipeline orchestrator. It decodes incoming requests,
 // attributes them to sessions, optionally optimizes them, forwards to the upstream
@@ -30,6 +36,7 @@ type Proxy struct {
 	optimizer  *optimizer.Optimizer
 	config     ProxyConfig
 	client     *http.Client
+	backfill   sync.WaitGroup
 }
 
 // ProxyConfig holds the configuration for the proxy.
@@ -48,60 +55,93 @@ func NewProxy(
 	optimizer *optimizer.Optimizer,
 	config ProxyConfig,
 ) *Proxy {
-	return &Proxy{
+	proxy := &Proxy{
 		attributor: attributor,
 		tree:       tree,
 		blobs:      blobs,
 		sqlite:     sqlite,
 		optimizer:  optimizer,
 		config:     config,
-		client:     &http.Client{},
+		client: &http.Client{
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				ForceAttemptHTTP2:     true,
+				MaxIdleConns:          100,
+				IdleConnTimeout:       90 * time.Second,
+				TLSHandshakeTimeout:   10 * time.Second,
+				ExpectContinueTimeout: time.Second,
+			},
+		},
 	}
+	if attributor != nil && sqlite != nil {
+		attributor.SetNextTurn(func(sessionID string, proposed int) int {
+			turns, err := sqlite.GetSessionTurns(sessionID)
+			if err != nil {
+				return proposed
+			}
+			max := 0
+			for _, turn := range turns {
+				if turn.TurnNumber > max {
+					max = turn.TurnNumber
+				}
+			}
+			if proposed <= max {
+				return max + 1
+			}
+			return proposed
+		})
+	}
+	return proxy
 }
 
-// HandleRequest implements the full proxy pipeline:
-//  1. Read and decode request body
-//  2. Attribute to session (three-stage)
-//  3. Simulate cache via radix tree LCP
-//  4. Optionally optimize request structure
-//  5. Forward to upstream
-//  6. Handle response (streaming or non-streaming)
-//  7. Backfill turn data asynchronously
+// HandleRequest implements the diagnostic pipeline for the two supported
+// chat endpoints. Everything else is forwarded untouched by HandlePassthrough.
 func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
-	// 1. Read request body
-	body, err := io.ReadAll(r.Body)
+	if r.Method != http.MethodPost {
+		p.HandlePassthrough(w, r)
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxDiagnosticBody+1))
+	_ = r.Body.Close()
 	if err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
+		writeProxyError(w, http.StatusBadRequest, "read request body: "+err.Error())
 		return
 	}
-	r.Body.Close()
-
-	// 2. Determine provider from URL path
-	var provider string
-	if strings.Contains(r.URL.Path, "/v1/chat/completions") {
-		provider = "openai"
-	} else if strings.Contains(r.URL.Path, "/v1/messages") {
-		provider = "anthropic"
-	} else {
-		http.Error(w, "unknown provider", http.StatusBadRequest)
+	if len(body) > maxDiagnosticBody {
+		writeProxyError(w, http.StatusRequestEntityTooLarge, "request body too large")
 		return
 	}
 
-	// 3. Decode to internal format
+	provider, ok := detectProvider(r.URL.Path)
+	if !ok {
+		// Should be unreachable because only diagnostic paths are registered,
+		// but keep a safe fallback for direct unit-test calls.
+		p.forwardBuffered(w, r, body)
+		return
+	}
+
 	req, err := adapter.Decode(provider, body)
 	if err != nil {
-		http.Error(w, "decode failed: "+err.Error(), http.StatusBadRequest)
+		// OpenAI-compatible clients occasionally send fields this decoder does
+		// not understand, or non-JSON bodies. Do not break them: forward raw.
+		log.Printf("diagnostic decode failed (%s): %v; forwarding raw", r.URL.Path, err)
+		p.forwardBuffered(w, r, body)
 		return
 	}
 
-	// 4. Attribute to session (three stages)
+	// Simulated hit must be computed before attribution inserts this request
+	// into the radix tree; otherwise LCP trivially matches itself.
+	simKey := attrib.SerializeRequestCanonical(req)
+	_, simMatchLen := p.tree.LCP(simKey)
+	simulatedHit := simMatchLen >= attrib.DefaultThreshold
+
 	sessionID, turnNumber, isNew, diffType, err := p.attributor.Attribute(req)
 	if err != nil {
-		http.Error(w, "attribution failed: "+err.Error(), http.StatusInternalServerError)
+		writeProxyError(w, http.StatusInternalServerError, "attribution failed: "+err.Error())
 		return
 	}
 
-	// Create SQLite session if new
 	if isNew {
 		session := &types.Session{
 			ID:        sessionID,
@@ -111,31 +151,27 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt: time.Now(),
 		}
 		if err := p.sqlite.CreateSession(session); err != nil {
-			// Log but don't fail the request — the tree/blob attribution already succeeded
-			// TODO: structured logging
+			log.Printf("create session %s: %v", sessionID, err)
 		}
 	}
 
-	// 5. Simulate cache (LCP match by canonical key, same as attribution)
-	simKey := attrib.SerializeRequestCanonical(req)
-	_, simMatchLen := p.tree.LCP(simKey)
-	simulatedHit := simMatchLen >= attrib.DefaultThreshold
-
-	// 6. If optimizer enabled: generate optimized request
 	var optimizedReq *types.Request
 	if p.config.EnableOptimizer {
-		turns, _ := p.sqlite.GetSessionTurns(sessionID)
 		var baseline *types.Request
+		turns, _ := p.sqlite.GetSessionTurns(sessionID)
 		for i := len(turns) - 1; i >= 0; i-- {
-			if turns[i].CacheHit != nil && *turns[i].CacheHit {
-				blobData, err := p.blobs.Load(sessionID, turns[i].TurnNumber, "raw")
-				if err == nil {
-					if decoded, err := adapter.Decode(provider, blobData); err == nil {
-						baseline = decoded
-					}
-				}
-				break
+			if turns[i].CacheHit == nil || !*turns[i].CacheHit {
+				continue
 			}
+			blobData, err := p.blobs.Load(sessionID, turns[i].TurnNumber, "raw")
+			if err != nil {
+				continue
+			}
+			decoded, err := adapter.Decode(provider, blobData)
+			if err == nil {
+				baseline = decoded
+			}
+			break
 		}
 		if baseline != nil {
 			optimizedReq = p.optimizer.Optimize(req, baseline)
@@ -144,212 +180,219 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 7. Forward upstream
 	forwardBody := body
 	if optimizedReq != nil {
 		encoded, err := adapter.Encode(optimizedReq)
-		if err == nil {
+		if err != nil {
+			log.Printf("optimizer encode failed: %v; forwarding raw", err)
+		} else {
 			forwardBody = encoded
 		}
 	}
 
-	resp, err := p.forwardUpstream(r.Context(), r.URL.Path, forwardBody, r.Header)
+	resp, err := p.forwardUpstream(r.Context(), r.URL.Path, r.URL.RawQuery, forwardBody, r.Header)
 	if err != nil {
-		http.Error(w, "upstream error: "+err.Error(), http.StatusBadGateway)
+		writeProxyError(w, http.StatusBadGateway, "upstream error: "+err.Error())
 		return
 	}
 	defer resp.Body.Close()
 
-	// 8. Handle response (streaming or non-streaming)
-	isStreaming := strings.Contains(r.Header.Get("Accept"), "text/event-stream") ||
-		strings.Contains(string(body), "stream: true")
-
+	streaming := req.Stream || acceptsEventStream(r.Header)
 	var fullResponse []byte
-	if isStreaming {
-		fullResponse = RelayStream(w, resp.Body)
+	if streaming {
+		fullResponse = RelayStream(w, resp)
 	} else {
 		fullResponse, err = io.ReadAll(resp.Body)
 		if err != nil {
-			http.Error(w, "read upstream response failed: "+err.Error(), http.StatusBadGateway)
+			writeProxyError(w, http.StatusBadGateway, "read upstream response: "+err.Error())
 			return
 		}
-		// Copy headers and write response
-		for k, v := range resp.Header {
-			w.Header()[k] = v
-		}
+		copyResponseHeaders(w.Header(), resp.Header, resp.Uncompressed)
 		w.WriteHeader(resp.StatusCode)
-		w.Write(fullResponse)
+		_, _ = w.Write(fullResponse)
 	}
 
-	// 9. Backfill turn data (goroutine — don't block client)
-	go p.backfillTurn(sessionID, turnNumber, body, forwardBody, fullResponse, simulatedHit, diffType)
+	p.backfill.Add(1)
+	go func() {
+		defer p.backfill.Done()
+		p.backfillTurn(sessionID, turnNumber, provider, rawBodyOrNil(body), forwardBody, fullResponse, simulatedHit, diffType, streaming)
+	}()
 }
 
-// forwardUpstream sends the prepared request to the upstream provider endpoint.
-func (p *Proxy) forwardUpstream(ctx context.Context, path string, body []byte, origHeaders http.Header) (*http.Response, error) {
-	upstreamURL := p.config.UpstreamURL + path
-	req, err := http.NewRequestWithContext(ctx, "POST", upstreamURL, bytes.NewReader(body))
+// WaitForBackfill blocks until all asynchronous turn backfills have finished.
+// Useful for graceful shutdown and deterministic tests.
+func (p *Proxy) WaitForBackfill() {
+	p.backfill.Wait()
+}
+
+// ServeHTTP makes Proxy usable as the catch-all handler.
+func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.HandlePassthrough(w, r)
+}
+
+// HandlePassthrough forwards any request untouched. This is what makes the
+// proxy safe for OpenAI-compatible clients that also call /v1/models,
+// /v1/responses, /v1/embeddings, /v1/files, count_tokens, or custom routes.
+func (p *Proxy) HandlePassthrough(w http.ResponseWriter, r *http.Request) {
+	if p.config.UpstreamURL == "" {
+		writeProxyError(w, http.StatusBadGateway, "UPSTREAM_URL is not configured")
+		return
+	}
+	target, err := p.upstreamURL(r.URL.Path, r.URL.RawQuery)
+	if err != nil {
+		writeProxyError(w, http.StatusBadGateway, "invalid upstream URL: "+err.Error())
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, target, r.Body)
+	if err != nil {
+		writeProxyError(w, http.StatusBadGateway, "build upstream request: "+err.Error())
+		return
+	}
+	req.ContentLength = r.ContentLength
+	req.Header = cloneHeaders(r.Header, false)
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		writeProxyError(w, http.StatusBadGateway, "upstream error: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+
+	copyResponseHeaders(w.Header(), resp.Header, resp.Uncompressed)
+	w.WriteHeader(resp.StatusCode)
+	CopyStream(w, resp.Body)
+}
+
+// forwardBuffered re-sends an already-buffered request body through the
+// passthrough path. Used when a diagnostic decode fails so clients still work.
+func (p *Proxy) forwardBuffered(w http.ResponseWriter, r *http.Request, body []byte) {
+	cloned := r.Clone(r.Context())
+	cloned.Body = io.NopCloser(bytes.NewReader(body))
+	cloned.ContentLength = int64(len(body))
+	p.HandlePassthrough(w, cloned)
+}
+
+// forwardUpstream sends the prepared diagnostic request to the upstream.
+func (p *Proxy) forwardUpstream(ctx context.Context, path, rawQuery string, body []byte, origHeaders http.Header) (*http.Response, error) {
+	target, err := p.upstreamURL(path, rawQuery)
 	if err != nil {
 		return nil, err
 	}
-
-	// Forward all original headers transparently — the proxy holds no credentials.
-	for k, v := range origHeaders {
-		req.Header[k] = v
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
 	}
+	// Drop Accept-Encoding so Go's transport can request gzip and transparently
+	// decompress: usage parsing must see plain JSON/SSE, not compressed bytes.
+	req.Header = cloneHeaders(origHeaders, true)
 	req.Header.Set("Content-Type", "application/json")
-
+	req.ContentLength = int64(len(body))
 	return p.client.Do(req)
 }
 
-// backfillTurn persists the turn metadata and blobs after the response is sent.
-// Runs asynchronously to avoid blocking the client response.
-func (p *Proxy) backfillTurn(sessionID string, turnNumber int, rawBody, forwardBody, fullResponse []byte, simulatedHit bool, diffType string) {
-	// 1. Parse cache hit from response usage
-	cacheHit := parseCacheHit(fullResponse)
-
-	// 2. Save blobs
-	p.blobs.Save(sessionID, turnNumber, "raw", rawBody)
-	if !bytes.Equal(rawBody, forwardBody) {
-		p.blobs.Save(sessionID, turnNumber, "optimized", forwardBody)
+// upstreamURL joins the configured upstream base (which may already contain
+// a base path such as /v1 or /openai/v1) with the incoming path.
+func (p *Proxy) upstreamURL(path, rawQuery string) (string, error) {
+	base, err := url.Parse(p.config.UpstreamURL)
+	if err != nil {
+		return "", err
+	}
+	if base.Scheme == "" || base.Host == "" {
+		return "", fmt.Errorf("UPSTREAM_URL must include scheme and host")
 	}
 
-	// 3. Generate diff (compare with previous turn's raw blob)
-	var dt string
+	basePath := strings.TrimRight(base.Path, "/")
+	reqPath := path
+	if basePath != "" {
+		// Avoid /v1/v1/chat/completions when the user configures
+		// UPSTREAM_URL=https://api.deepseek.com/v1.
+		if strings.HasSuffix(basePath, "/v1") && strings.HasPrefix(reqPath, "/v1/") {
+			reqPath = strings.TrimPrefix(reqPath, "/v1")
+		}
+		base.Path = basePath + reqPath
+	} else {
+		base.Path = reqPath
+	}
+	// Preserve a base query (for example Azure's api-version) and append the
+	// incoming query when both exist.
+	switch {
+	case base.RawQuery == "":
+		base.RawQuery = rawQuery
+	case rawQuery != "":
+		base.RawQuery = base.RawQuery + "&" + rawQuery
+	}
+	base.Fragment = ""
+	return base.String(), nil
+}
+
+func (p *Proxy) backfillTurn(sessionID string, turnNumber int, provider string, rawBody, forwardBody, fullResponse []byte, simulatedHit bool, diffType string, streaming bool) {
+	res := usage.Parse(provider, fullResponse, streaming)
+
+	if _, err := p.blobs.Save(sessionID, turnNumber, "raw", rawBody); err != nil {
+		log.Printf("save raw blob %s/%d: %v", sessionID, turnNumber, err)
+	}
+	if !bytes.Equal(rawBody, forwardBody) {
+		if _, err := p.blobs.Save(sessionID, turnNumber, "optimized", forwardBody); err != nil {
+			log.Printf("save optimized blob %s/%d: %v", sessionID, turnNumber, err)
+		}
+	}
+
+	dt := diffType
 	if turnNumber > 1 {
 		prevData, err := p.blobs.Load(sessionID, turnNumber-1, "raw")
 		if err == nil {
 			result := diff.GenerateDiff(prevData, rawBody)
-			dt = result.DiffType
+			if dt == "" {
+				dt = result.DiffType
+			}
 		}
 	}
-	if diffType != "" {
-		dt = diffType // attribution found dynamic_content, keep that
-	}
 
-	// 4. Update SQLite
-	usage := parseUsage(fullResponse)
 	turn := &types.Turn{
 		ID:           fmt.Sprintf("%s_%d", sessionID, turnNumber),
 		SessionID:    sessionID,
 		TurnNumber:   turnNumber,
 		Timestamp:    time.Now(),
-		CacheHit:     &cacheHit,
+		CacheHit:     res.CacheHit(),
 		SimulatedHit: simulatedHit,
 		DiffType:     dt,
-		TokenUsage:   usage,
+		TokenUsage:   res.Usage,
 	}
-	p.sqlite.AppendTurn(turn)
-
-	// 5. Update session cache stats
-	sess, err := p.sqlite.GetSession(sessionID)
-	if err == nil {
-		sess.TurnCount = turnNumber
-		if cacheHit {
-			sess.CacheHits++
-		} else {
-			sess.CacheMisses++
-		}
-		sess.UpdatedAt = time.Now()
-		// SQLite doesn't have an UpdateSession, but AppendTurn already
-		// increments turn_count. We update the turn and cache stats separately.
+	if err := p.sqlite.AppendTurn(turn); err != nil {
+		log.Printf("append turn %s: %v", turn.ID, err)
 	}
 }
 
-// parseCacheHit determines whether the upstream response indicates a cache hit
-// by checking provider-specific usage fields:
-//   - OpenAI: usage.prompt_tokens_details.cached_tokens > 0
-//   - Anthropic: usage.cache_read_input_tokens > 0
-func parseCacheHit(response []byte) bool {
-	if len(response) == 0 {
-		return false
+func detectProvider(path string) (string, bool) {
+	switch path {
+	case "/v1/chat/completions":
+		return "openai", true
+	case "/v1/messages":
+		return "anthropic", true
+	default:
+		return "", false
 	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(response, &raw); err != nil {
-		return false
-	}
-	usageRaw, ok := raw["usage"]
-	if !ok {
-		return false
-	}
-	var usage map[string]json.RawMessage
-	if err := json.Unmarshal(usageRaw, &usage); err != nil {
-		return false
-	}
-
-	// Check OpenAI: usage.prompt_tokens_details.cached_tokens
-	if detailsRaw, ok := usage["prompt_tokens_details"]; ok {
-		var details map[string]json.RawMessage
-		if err := json.Unmarshal(detailsRaw, &details); err == nil {
-			if cachedRaw, ok := details["cached_tokens"]; ok {
-				var cached float64
-				if json.Unmarshal(cachedRaw, &cached) == nil && cached > 0 {
-					return true
-				}
-			}
-		}
-	}
-
-	// Check Anthropic: usage.cache_read_input_tokens
-	if cachedRaw, ok := usage["cache_read_input_tokens"]; ok {
-		var cached float64
-		if json.Unmarshal(cachedRaw, &cached) == nil && cached > 0 {
-			return true
-		}
-	}
-
-	return false
 }
 
-// parseUsage extracts token usage from the upstream response.
-// Supports both OpenAI and Anthropic usage formats.
-func parseUsage(response []byte) *types.Usage {
-	if len(response) == 0 {
+func acceptsEventStream(header http.Header) bool {
+	return strings.Contains(header.Get("Accept"), "text/event-stream") ||
+		strings.Contains(header.Get("Content-Type"), "text/event-stream")
+}
+
+func writeProxyError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	payload, _ := json.Marshal(map[string]interface{}{
+		"error": map[string]string{
+			"message": message,
+		},
+	})
+	_, _ = w.Write(payload)
+}
+
+func rawBodyOrNil(body []byte) []byte {
+	if len(body) == 0 {
 		return nil
 	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(response, &raw); err != nil {
-		return nil
-	}
-	usageRaw, ok := raw["usage"]
-	if !ok {
-		return nil
-	}
-	var usage map[string]json.RawMessage
-	if err := json.Unmarshal(usageRaw, &usage); err != nil {
-		return nil
-	}
-
-	u := &types.Usage{}
-
-	// OpenAI: prompt_tokens, completion_tokens, cached_tokens
-	if v, ok := usage["prompt_tokens"]; ok {
-		json.Unmarshal(v, &u.InputTokens)
-	}
-	if v, ok := usage["completion_tokens"]; ok {
-		json.Unmarshal(v, &u.OutputTokens)
-	}
-	if v, ok := usage["cached_tokens"]; ok {
-		json.Unmarshal(v, &u.CachedInputTokens)
-	}
-
-	// Anthropic: input_tokens, output_tokens, cache_read_input_tokens
-	// Only use as fallback if OpenAI fields were not set
-	if u.InputTokens == 0 {
-		if v, ok := usage["input_tokens"]; ok {
-			json.Unmarshal(v, &u.InputTokens)
-		}
-	}
-	if u.OutputTokens == 0 {
-		if v, ok := usage["output_tokens"]; ok {
-			json.Unmarshal(v, &u.OutputTokens)
-		}
-	}
-	if u.CachedInputTokens == 0 {
-		if v, ok := usage["cache_read_input_tokens"]; ok {
-			json.Unmarshal(v, &u.CachedInputTokens)
-		}
-	}
-
-	return u
+	return body
 }

@@ -12,7 +12,7 @@ const emit = defineEmits<{
 
 function hitRate(session: Session): string {
   const total = session.cache_hits + session.cache_misses;
-  if (total === 0) return '0.0%';
+  if (total === 0) return '—';
   return ((session.cache_hits / total) * 100).toFixed(1) + '%';
 }
 </script>

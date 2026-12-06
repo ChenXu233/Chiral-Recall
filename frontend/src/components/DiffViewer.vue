@@ -33,14 +33,14 @@ defineProps<{
             title="Unclassified MISS — consider adding a new optimization rule"
           >未分类</span>
         </div>
-        <span class="diff-stats">
+        <span v-if="diff.stats" class="diff-stats">
           <span class="stat insertion">+{{ diff.stats.insertions }}</span>
           <span class="stat deletion">-{{ diff.stats.deletions }}</span>
           <span class="stat total">{{ diff.stats.lines }} lines</span>
         </span>
       </div>
       <pre class="diff-body"><code
-        v-for="(line, i) in diff.raw.split('\n')"
+        v-for="(line, i) in (diff.raw || '').split('\n')"
         :key="i"
         class="diff-line"
         :class="{

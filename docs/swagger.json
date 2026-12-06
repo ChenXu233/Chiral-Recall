@@ -12,8 +12,12 @@
     "/api/sessions": {
       "get": {
         "description": "Get all sessions with cache statistics",
-        "produces": ["application/json"],
-        "tags": ["sessions"],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "sessions"
+        ],
         "summary": "List sessions",
         "responses": {
           "200": {
@@ -34,8 +38,12 @@
     "/api/sessions/{id}": {
       "get": {
         "description": "Get session with all turns",
-        "produces": ["application/json"],
-        "tags": ["sessions"],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "sessions"
+        ],
         "summary": "Get session detail",
         "parameters": [
           {
@@ -66,8 +74,12 @@
     "/api/turns/{id}/diff": {
       "get": {
         "description": "Get diff between consecutive turns",
-        "produces": ["application/json"],
-        "tags": ["turns"],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "turns"
+        ],
         "summary": "Get turn diff",
         "parameters": [
           {
@@ -80,9 +92,10 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "OK (null when there is no previous turn)",
             "schema": {
-              "$ref": "#/definitions/diff.DiffResult"
+              "$ref": "#/definitions/diff.DiffResult",
+              "x-nullable": true
             }
           },
           "400": {
@@ -93,6 +106,48 @@
           },
           "404": {
             "description": "blob not found",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "/api/turns/{id}/optimized-diff": {
+      "get": {
+        "description": "Get diff between raw and optimized request (null when no optimization)",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "turns"
+        ],
+        "summary": "Get optimized diff",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Turn ID (format: sessionID_turnNumber)",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK (null when no optimization)",
+            "schema": {
+              "$ref": "#/definitions/diff.DiffResult",
+              "x-nullable": true
+            }
+          },
+          "400": {
+            "description": "invalid turn id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "404": {
+            "description": "raw blob not found",
             "schema": {
               "type": "string"
             }
@@ -119,6 +174,10 @@
         },
         "stats": {
           "$ref": "#/definitions/diff.DiffStats"
+        },
+        "optimizable": {
+          "type": "boolean",
+          "x-nullable": true
         }
       }
     },
@@ -162,6 +221,21 @@
         },
         "updated_at": {
           "type": "string"
+        },
+        "cache_unknown": {
+          "type": "integer"
+        },
+        "input_tokens": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        },
+        "cached_input_tokens": {
+          "type": "integer"
+        },
+        "cache_creation_input_tokens": {
+          "type": "integer"
         }
       }
     }

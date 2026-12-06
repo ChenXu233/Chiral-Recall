@@ -12,6 +12,11 @@ type Session struct {
 	TurnCount   int       `json:"turn_count"`
 	CacheHits   int       `json:"cache_hits"`
 	CacheMisses int       `json:"cache_misses"`
+	CacheUnknown int      `json:"cache_unknown"`
+	InputTokens int       `json:"input_tokens"`
+	OutputTokens int      `json:"output_tokens"`
+	CachedInputTokens int `json:"cached_input_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -22,7 +27,7 @@ type Turn struct {
 	SessionID    string    `json:"session_id"`
 	TurnNumber   int       `json:"turn_number"`
 	Timestamp    time.Time `json:"timestamp"`
-	CacheHit     *bool     `json:"cache_hit"`              // nil until response backfilled
+	CacheHit     *bool     `json:"cache_hit"` // nil until response backfilled
 	SimulatedHit bool      `json:"simulated_hit"`
 	DiffType     string    `json:"diff_type,omitempty"`
 	TokenUsage   *Usage    `json:"token_usage,omitempty"`
@@ -30,7 +35,8 @@ type Turn struct {
 
 // Usage holds token consumption for a turn.
 type Usage struct {
-	InputTokens       int `json:"input_tokens"`
-	OutputTokens      int `json:"output_tokens"`
-	CachedInputTokens int `json:"cached_input_tokens"`
+	InputTokens              int `json:"input_tokens"`
+	OutputTokens             int `json:"output_tokens"`
+	CachedInputTokens        int `json:"cached_input_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
 }

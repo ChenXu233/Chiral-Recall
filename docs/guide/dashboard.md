@@ -1,97 +1,38 @@
-# Dashboard 使用指南
+# Dashboard 使用指南（原型）
 
-## 目录
+> **状态**：当前 Dashboard 是原型，前端重写尚未开始。
+> **日期**：2026-12-06
+> **读者**：想现在就用现有界面看数据的人
+> **口径**：界面展示的是代理记录的本地数据；缓存是否命中的事实以响应 usage 为准。
 
-- [1. 概述](#1-概述)
-- [2. 会话列表](#2-会话列表)
-- [3. Turn 时间线](#3-turn-时间线)
-- [4. Diff 可视化](#4-diff-可视化)
-- [5. 优化器对比](#5-优化器对比)
+## 现在能做什么
 
----
+浏览器打开 `http://localhost:9881/dashboard`：
 
-## 1. 概述
+![Dashboard 原型](images/01-dashboard-overview.png)
 
-Dashboard 是 Chiral-Recall 的可视化界面，浏览器打开 `http://localhost:9881/dashboard` 即可访问。它把代理记录的每一条请求、缓存命中/未命中、以及 Miss 的根因 Diff 全部展示出来。
+- **左侧**：会话列表。每个会话显示 Session ID、Provider、Model、Turn 数、命中率。
+- **右上**：Turn 时间线。每个 Turn 显示编号、HIT / MISS / UNKNOWN、SIM 预测、diff 类型。
+- **右下**：Diff 面板。`Raw vs Prev` 展示当前请求与上一轮的原始字节 diff；如果优化器生成了优化后请求，会出现 `Optimized` Tab。
 
-![Dashboard 全局概览](images/01-dashboard-overview.png)
+## 怎么读这些字段
 
-界面分左右两栏：
+| 字段 | 含义 | 注意 |
+|---|---|---|
+| **HIT / MISS** | 上游 usage 里 `cached_tokens > 0` 为 HIT，usage 存在但为 0 为 MISS | 没有 usage 时显示 UNKNOWN，不要当 MISS |
+| **SIM:HIT / SIM:MISS** | 本地 radix tree 的预测 | 只是预测；当前实现仍基于 LCP，不是 DeepSeek 的缓存单元模型 |
+| **diff_type** | 字节级 diff 的分类 | 目前是证据层，不是最终原因；`http_only`（顶层 key 顺序 / 空白）不等于缓存 Miss |
+| **Hit Rate** | 会话内 HIT / (HIT + MISS) | 全是 UNKNOWN 时显示 `—`，不再是 0.0% |
+| **+N / -N / N lines** | diff 行数统计 | 行数多不代表 Miss 严重，最早分歧才重要 |
 
-| 区域 | 作用 |
-|------|------|
-| **左侧面板** | 会话列表，列出所有被追踪的 LLM 调用会话 |
-| **右侧面板** | 选中会话后，展示 Turn 时间线 + Diff 详情 |
+## 当前实现的已知限制
 
----
+- 会话归属只保证 **append-only** 对话正确；分叉 / 并行 / 中途改写仍可能拆会话。
+- `SIM` 仍是 LCP 预测，不是 DeepSeek 的“缓存前缀单元”模型；与实际上游不一致是正常的。
+- diff 是原始 JSON 字节 diff，不能直接说明“为什么 prompt 缓存没命中”；需要 prompt-visible diff。
+- 没有自动刷新、搜索、分页、成本统计；会话列表最多 50 条。
+- 前端是 4 个组件的原型，没有路由 / 查询缓存 / 测试。
 
-## 2. 会话列表
+## 接下来
 
-左侧面板列出所有会话。每个会话卡片显示以下信息：
-
-![会话列表](images/02-session-list.png)
-
-| 字段 | 说明 |
-|------|------|
-| **Session ID** | 会话唯一标识，如 `sess_23c6f962e0f0de6` |
-| **Provider** | 提供商徽章（如 `anthropic`） |
-| **Model** | 模型徽章（如 `deepseek-v4-flash`） |
-| **Turns** | 该会话的 Turn 数量 |
-| **Hit Rate** | 缓存命中率，如 `Hit 50.0%` |
-
-点击任意会话卡片，右侧面板会加载该会话的详情。
-
----
-
-## 3. Turn 时间线
-
-选中会话后，右上面板展示 Turn 时间线，按时间倒序排列：
-
-![Turn 时间线](images/03-turn-timeline.png)
-
-每个 Turn 条目包含：
-
-| 字段 | 说明 |
-|------|------|
-| **#N** | Turn 编号，按会话内顺序递增 |
-| **HIT / MISS** | 该 Turn 实际的缓存命中状态 |
-| **SIM:HIT / SIM:MISS** | 本地 Radix Tree 模拟的命中结果 |
-| **diff_type** | Diff 分类（如 `whitespace_only`、`structure_order_changed`），未分类时显示 `—` |
-
-当 SIM 显示 HIT 但实际 MISS 时，说明上游缓存可被优化——Diff 面板会展示具体原因。
-
----
-
-## 4. Diff 可视化
-
-点击任意 Turn 条目，右下面板加载字节级 Diff：
-
-![Diff 可视化](images/04-diff-viewer.png)
-
-Diff 面板包含：
-
-| 元素 | 说明 |
-|------|------|
-| **diff_type 徽章** | Miss 类型分类（如 `unknown`、`whitespace_only`） |
-| **可优化 / 不可优化 / 未分类** | 该 Miss 是否能被优化器自动修复 |
-| **+N / -N / N lines** | 增删行数及总行数统计 |
-| **Diff 正文** | Git diff 格式，红色为删除、绿色为新增、`@@` 为 hunk 头 |
-
-Diff 正文直接展示当前请求与上一个命中请求的字节差异，是定位缓存未命中根因的核心信息。
-
----
-
-## 5. 优化器对比
-
-当优化器对某个 Miss 有修复方案时，Diff 面板顶部会出现 **Optimized** Tab：
-
-![优化器对比](images/05-optimized-tab.png)
-
-| Tab | 说明 |
-|-----|------|
-| **Raw vs Prev** | 当前请求与上一命中请求的原始 Diff |
-| **Optimized** | 优化器重排后的 Diff——展示修复后的请求结构 |
-
-切换 Tab 可以对比原始请求和优化后请求的差异，直观看到优化器做了什么调整（如 Tools 顺序对齐、历史消息重排等）。
-
-> **注意**：Optimized Tab 仅在优化器生效时出现。如果 Miss 类型不可自动优化（如 `unknown`），该 Tab 不会显示。
+真实算法（缓存前缀单元、请求前缀 DAG、prompt-visible diff、最早分歧、如实标注 predicted / actual）见 [../whitepaper.md](../whitepaper.md)。Dashboard 会在算法层和 API 契约稳定后重写；在此之前，不建议基于当前页面做自动化或对外演示。

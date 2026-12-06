@@ -1,476 +1,575 @@
-# Chiral-Recall
+# Chiral-Recall：前缀缓存诊断的设计与算法
 
-## 让每一次缓存未命中都一目了然
+> **状态**：设计稿（已决议，分阶段实施）
+> **日期**：2026-12-06
+> **读者**：实现者、维护者、想理解缓存诊断原理的使用者
+> **口径**：DeepSeek 缓存规则来自官方 Context Caching 文档（2026-12）；OpenAI / Anthropic 规则来自各自官方文档；本地预测是近似值，**实际命中以响应 usage 为准**。
 
+---
 
-### 摘要
+## 目录
 
-Chiral-Recall 是一个开源的 HTTP 反向代理，旨在解决 LLM 提示词缓存场景中“缓存未命中原因不可见”的核心痛点。通过本地模拟上游缓存的匹配机制、三阶段 Session 自动聚类、基于 Git diff 的字节级差异可视化，以及基于基准请求的确定性优化器，该工具让开发者能够精确诊断每一次缓存 Miss 的根本原因。此外，Chiral-Recall 还内置了轻量级的本地模型训练器，将每个 Session 的请求-响应轨迹转化为训练数据，让用户训练属于自己的小模型，使其“理解”你的所有项目上下文。
+1. [一句话与边界](#1-一句话与边界)
+2. [Provider 缓存模型](#2-provider-缓存模型)
+3. [Prompt View：什么才算“变了”](#3-prompt-view什么才算变了)
+4. [请求前缀 DAG 与 Session 身份](#4-请求前缀-dag-与-session-身份)
+5. [缓存单元模型（DeepSeek 主目标）](#5-缓存单元模型deepseek-主目标)
+6. [差异诊断：从“字节”回到“前缀”](#6-差异诊断从字节回到前缀)
+7. [优化器：前缀保持，语义安全](#7-优化器前缀保持语义安全)
+8. [观测、数据模型与 API](#8-观测数据模型与-api)
+9. [并发、一致性与流式](#9-并发一致性与流式)
+10. [验证方法](#10-验证方法)
+11. [实现状态与路线](#11-实现状态与路线)
+12. [参考](#12-参考)
 
+---
 
-### 一、问题陈述
+## 1. 一句话与边界
 
-LLM 提示词缓存的工作原理：从提示词开头开始的连续 Token 序列如果与之前的请求完全一致，即可复用。一旦前缀中的任何一个字节发生变化，整个缓存失效。
+Chiral-Recall 是一个 LLM API 反向代理。它把上游响应里的缓存计费字段作为**唯一事实来源**，在本地重建“哪些 prompt 前缀已经被缓存”，解释每次请求为什么命中或未命中，并在语义安全的边界内做前缀保持优化。
 
-在实际的 Agent 会话中，缓存未命中频繁发生，且原因极其隐蔽：
+三条边界：
 
-- **顶层结构顺序漂移**：`system`、`messages`、`tools`、`tool_choice` 等段在 JSON 对象中的排列顺序被打乱
-- **工具列表顺序漂移**：同一个工具集，两次请求中工具定义的排列顺序不同
-- **历史消息顺序错乱**：同一组历史消息，两次请求中排列顺序不同
-- **历史消息编码差异**：换行符、转义、空格处理不同
-- **动态内容注入**：时间戳、会话 ID、随机数嵌入提示词
-- **模板渲染非确定性**：同样的模板渲染出不同的字符串
-- **模型或参数变动**：同一会话中切换模型或调整 temperature
+- **不改语义**：默认只观测、不修改请求。优化器必须显式开启，且只做可证明不改变对话语义的变换。
+- **不持有密钥**：`Authorization` / `x-api-key` 原样透传。
+- **不假装精确**：本地预测标为 `predicted`；上游 usage 标为 `actual`。两者冲突时，以 actual 为准，并记录预测误差。
 
-最致命的问题是：这些 Miss 是“沉默”的。SDK 不会告诉你“这一次没命中是因为 tools 顺序变了”。开发者只知道成本上涨、延迟增加，却无法定位原因。
+这个项目不是“通用 HTTP diff 工具”，也不是“训练一个小模型来理解你的项目”。它只回答一个问题：
 
-#### 现有方案的缺陷
+> 这一次请求的 prompt 前缀，为什么没有复用上一次已经缓存的那一段？
 
-| 方案类型 | 代表 | 能做什么 | 不能做什么 |
-|---------|------|---------|-----------|
-| 命中率监控 | vLLM metrics、catop-cachehit | 告诉你“命中率是多少” | 不告诉你“为什么没命中” |
-| 离线分析 | vLLM analyze-prefix-cache | 预分析数据集是否缓存友好 | 无法诊断运行中的会话 |
-| 专用诊断 | Anthropic Cache Diagnostics | 告诉你“哪一类变了” | 不告诉“具体哪里变了”，且限定 Claude |
-| 审计工具 | Cachecatch | 发现缓存破坏者 | 离线报告，非实时 |
-| 专用代理 | Sors、Permafrost | 特定场景优化 | 不通用、不提供诊断、不活跃 |
+---
 
-**市场上没有任何工具能做到**：在代理层面实时拦截请求，精确到字节级别地告诉你“这一次 Miss 是因为第 N 个字节从 X 变成了 Y”，同时不依赖任何外部标识。
+## 2. Provider 缓存模型
 
+不同 provider 的缓存机制不同，不能用一套“字节 LCP”硬套。下表是适配层的设计基线。
 
-### 二、设计目标
+| Provider | 缓存单位 | 命中条件 | 命中字段 | 备注 |
+|---|---|---|---|---|
+| DeepSeek | 缓存前缀单元（cache prefix unit） | 当前 prompt **完整包含**一个已持久化的单元 | `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens` | 自动开启；best-effort；单元有持久化时机 |
+| OpenAI | cache breakpoint 之间的前缀 | 最长的、已写入的、匹配的 breakpoint 前缀 | `prompt_tokens_details.cached_tokens` | 有最小可缓存 token 数；`prompt_cache_key` 影响路由 |
+| Anthropic | `cache_control` 标记的可缓存前缀 | 读取 `cache_read_input_tokens`；写入 `cache_creation_input_tokens` | 同左 | 5 分钟 / 1 小时 TTL；`metadata.user_id` 不是缓存键 |
+| OpenAI-compatible（Moonshot、Qwen、GLM、OpenRouter、vLLM…） | 由上游实现决定 | 以 usage 为准 | 通常是 `cached_tokens` 或 `prompt_cache_hit_tokens` | 适配层做字段归一化，不假设具体规则 |
 
-1. **零代码侵入**：纯代理模式，修改客户端 `base_url` 即可接入
-2. **通用性**：同时支持 OpenAI 和 Anthropic 的 API
-3. **Docker 优先**：一键部署，开箱即用
-4. **字节级 Diff 可视化**：精确展示每次 Miss 的差异位置和上下文，基于 Git diff
-5. **本地模拟缓存**：在代理层模拟上游缓存的匹配机制，对比诊断
-6. **TTL 对齐**：模拟缓存的 TTL 与上游缓存 TTL 对齐，避免误判
-7. **优化前后对比**：同时存储原始请求和优化后请求，量化优化效果
-8. **最小干预原则**：仅修改 `messages` 数组内容，其他字段完全透传
-9. **个人化模型训练**：将每个 Session 转化为训练数据，训练专属小模型
-10. **无需外部服务**：纯本地运行，无任何外部 API 调用
+### 2.1 DeepSeek（主目标）
 
+DeepSeek 的 Context Caching 是自动的、磁盘上的、best-effort 的。官方文档的关键规则：
 
-### 三、核心设计
+1. **缓存前缀单元**是独立、完整的单位。后续请求只有**完整匹配**某个单元，才算命中；不是“任意 LCP 都能命中”。
+2. 单元在以下时机持久化：
+   - 请求边界：用户输入结束位置、模型输出结束位置；
+   - 公共前缀检测：多个请求共享一段前缀时，系统会把这段公共前缀持久化为独立单元；
+   - 固定 token 间隔：长输入 / 长输出会按固定间隔切出单元。
+3. 例：第一轮 `A+B`，第二轮 `A+B+C` 可以完整匹配 `A+B` 单元；第二轮 `A+C` 不能匹配 `A+B`，但系统会检测到公共前缀 `A` 并持久化；第三轮 `A+D` 可以命中 `A`。
+4. usage 里返回 `prompt_cache_hit_tokens` 与 `prompt_cache_miss_tokens`。
+5. 缓存构建需要数秒；不再使用时通常几小时到几天内清理。**不是 300 秒 TTL。**
 
-#### 3.1 多提供商适配层
+因此，对 DeepSeek 来说：
 
-代理内置适配层，统一处理 OpenAI 和 Anthropic 的 API 差异：
+- 本地模拟不能只用“当前请求与上一请求的 LCP 长度 ≥ 200 字节”判断命中；必须模拟**单元**。
+- 追加型对话（`A+B` → `A+B+C`）天然命中上一轮的 `A+B` 单元；不需要优化器。
+- 真正需要优化的是“前缀被中途改掉”的情况，例如 system 里注入时间戳、tools 顺序变化、历史消息被编辑。
+- **不要向上游注入 `prompt_cache_key` 或 session id**：DeepSeek 不靠这个字段做缓存；多出来的字段没有收益，还可能被严格网关拒绝。
 
-| 特性 | OpenAI | Anthropic |
-|------|--------|-----------|
-| 请求格式 | Chat Completions API | Messages API |
-| 缓存启用 | 自动（prompt ≥ 1024 tokens） | 手动（需 `cache_control` 标记） |
-| 缓存 TTL | 默认较短，最高 24h | 5 分钟或 1 小时 |
-| 命中指标 | `usage.prompt_tokens_details.cached_tokens` | `usage.cache_read_input_tokens` |
-| 写入指标 | 无明确字段 | `usage.cache_creation_input_tokens` |
+### 2.2 OpenAI
 
-适配层将两种请求统一转换为内部标准格式，用于 Session 归属和 Diff 诊断，但在转发上游时保留原始格式。
+OpenAI 的缓存主体是 **cache breakpoint** 标记的前缀。请求可以显式放置 breakpoint，也可以让服务端隐式放置。命中时返回 `usage.prompt_tokens_details.cached_tokens`。
 
-#### 3.2 本地模拟缓存
+- 有**最小可缓存 token 长度**（当前文档：GPT-5.6 及以后为 1,024 tokens；更早模型随设置变化）。
+- `prompt_cache_key` 是**路由 / 分区键**：同一组请求用同一个 key，有助于落到同一台缓存机器；它不是“缓存内容”本身，也不保证命中。官方建议同一 key 控制在约 15 RPM，高流量按稳定映射分区。
+- GPT-5.6 及以后，路由自动化增强，`prompt_cache_key` 对缓存路由不再必需；但它仍可用于分账 / 隔离缓存探测。
+- 对 OpenAI 兼容上游（Azure、xAI、OpenRouter、vLLM…），字段可能不同：xAI 的 `x-grok-conv-id` 与 `prompt_cache_key` 等价，body 优先。
 
-在代理层维护一个内存中的 Radix Tree（压缩前缀树），存储所有活跃会话的请求前缀字节序列，用于模拟上游 LLM 提供商的缓存匹配行为。
+### 2.3 Anthropic
 
-每个叶子节点存储：
-- `session_id`
-- `turn_id`
-- 原始请求的哈希值（用于定位 blob）
-- 最后访问时间（用于 TTL 清理）
+Anthropic 的缓存是**显式**的：`cache_control` 标记可缓存前缀，TTL 为 5 分钟或 1 小时；命中返回 `cache_read_input_tokens`，写入返回 `cache_creation_input_tokens`。
 
-当新请求到达时，代理先在本地 Radix Tree 中做最长公共前缀（LCP）匹配：
-- 完全匹配（LCP == len(S)）：模拟 HIT
-- 部分匹配（LCP > 阈值）：模拟 MISS，记录匹配到的前缀，以及该前缀下可能关联的多个 Session 候选
-- 无匹配：模拟 MISS，且无法通过前缀获得任何候选
+- `metadata.user_id` 是滥用追踪标识，**不是缓存键**。把它说成“提升命中”是误导。
+- 真正有价值的是 `diagnostics.previous_message_id`：把上一轮响应的 `msg_...` 传回去，响应会带 `diagnostics.cache_miss_reason`，由官方解释缓存前缀为什么没有复用。这是比本地模拟更可靠的事实。
+- 对 Anthropic 的“session 身份”，最自然的上游载体是 `previous_message_id`，不是 `metadata.user_id`。
 
-#### 3.3 对比诊断：模拟缓存 vs 上游实际缓存
+### 2.4 统一 usage 归一化
 
-将本地模拟结果与上游响应中返回的实际缓存状态进行对比，诊断异常：
+不同 provider 的字段必须归一化成同一组指标，才能比较和聚合：
 
-| 对比结果 | 诊断结论 |
-|---------|---------|
-| 模拟 HIT + 上游 HIT | 正常，缓存工作一致 |
-| 模拟 HIT + 上游 MISS | 异常：可能是上游缓存 TTL 已过期，或上游缓存机制差异 |
-| 模拟 MISS + 上游 MISS | 正常，确实不命中，需要优化提示词 |
-| 模拟 MISS + 上游 HIT | 异常：代理序列化方式与上游不一致 |
+| 归一化字段 | OpenAI | DeepSeek | Anthropic |
+|---|---|---|---|
+| `prompt_tokens` | `prompt_tokens` | `prompt_tokens` | `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` |
+| `cached_tokens` | `prompt_tokens_details.cached_tokens` | `prompt_cache_hit_tokens` | `cache_read_input_tokens` |
+| `cache_write_tokens` | 无 | 无 | `cache_creation_input_tokens` |
+| `output_tokens` | `completion_tokens` | `completion_tokens` | `output_tokens` |
 
-#### 3.4 Session 归属策略：三阶段归属
+> 注意：Anthropic 的 `input_tokens` 不含 cache read/write；OpenAI 的 `prompt_tokens` 含 cached。两者不能直接相加。
 
-**核心观察**：
+---
 
-同一个逻辑会话中，`system`、`messages`、`tools` 等段的内容在语义上是稳定的，但在字节级可能发生两类变化：
+## 3. Prompt View：什么才算“变了”
 
-1. **结构性顺序变化**：顶层段或同层元素的排列顺序被打乱
-2. **动态内容注入**：时间戳、session id、随机数等动态值嵌入到 `content` 中
+### 3.1 定义
 
-这两种变化都会导致缓存 Miss，但**会话本身并未改变**。因此，归属判定必须分阶段进行，既要容忍这些变化，又要保证性能。
+`PromptView` 是 provider 真正拿去组装 prompt 的逻辑结构：
 
-**归属流程（三阶段）**：
-
-**第一阶段：LCP 快速匹配（候选过滤）**
-
-在 Radix Tree 中查找当前请求序列化字符串 S 的最长公共前缀，收集所有匹配的候选 Session。
-
-- 如果无任何候选 → 直接新建 Session（无共享上下文）
-- 如果仅有一个候选 → 直接归属
-- 如果有多个候选 → 进入第二阶段
-
-**第二阶段：剔除最新 prompt 后的内容集哈希匹配**
-
-将 S 解析为结构化对象，提取稳定内容集（**剔除最新一条 user 消息后**）：
-
-- `model` 的哈希
-- `system` 内容的哈希
-- `messages` 中**除最后一条 user 外**的历史消息哈希集合（忽略顺序）
-- `tools` 集合的哈希（按 name + schema，忽略顺序）
-- `tool_choice` 的哈希（若有）
-
-对候选 Session 的上一个请求做同样提取，比对：
-
-- 所有项**全部匹配** → 直接归属
-- **仅一项不匹配** → 进入第三阶段（定位到具体不匹配的段）
-- 多于一项不匹配 → 排除该候选
-
-**第三阶段：局部段级别的 n-gram 相似度判定**
-
-当第二阶段发现仅有一个段不匹配时，对该段单独进行顺序敏感的 n-gram 相似度计算。
-
-- 定位到不匹配的段（如 `messages[3].content` 或 `tools[1]`）
-- 仅对该段的字符串内容提取字符级 5-gram 计算 Jaccard 相似度
-- 相似度 ≥ 80% → 归属为该 Session，标记为 `dynamic_content`
-- 相似度 < 80% → 新建 Session
-
-**为什么是局部段级而非全局？**
-
-| 对比方式 | 计算复杂度 | 是否准确 |
-|---------|-----------|---------|
-| 全局 n-gram | O(L1 × L2)，大文本时爆炸 | 受无关长文本干扰 |
-| 局部段 n-gram | 仅 O(段长度²)，通常 < 1KB | 精准定位到变化源 |
-
-**阈值可配置**：
-- `SESSION_SIMILARITY_THRESHOLD`：n-gram 相似度阈值，默认 0.80
-
-**示例对比**：
-
-| 场景 | LCP | 内容集匹配（剔除新 prompt） | n-gram | 归属结果 |
-|------|-----|---------------------------|--------|---------|
-| 正常同一会话，新 user 消息 | 有候选 | 三项全匹配 | 跳过 | 同一 Session |
-| 工具顺序变化 | 有候选 | 三项全匹配 | 跳过 | 同一 Session |
-| 时间戳变化 | 有候选 | 两项匹配（仅 content 不匹配） | ≥80% | 同一 Session |
-| 切换模型 | 无候选 | 不适用 | 不适用 | 新建 Session |
-| 完全不同的会话 | 无候选 | 不适用 | 不适用 | 新建 Session |
-
-#### 3.5 Diff 引擎（基于 Git diff）——归属与 Diff 分离
-
-**关键原则**：归属判定和 Diff 展示是**两个独立的事情**。
-
-| 环节 | 用途 | 处理对象 |
-|------|------|---------|
-| 归属判定 | 机器判定是否同一 Session | 局部段 n-gram / 哈希集合 |
-| Diff 展示 | 人眼查看具体变化 | 完整原始字节序列 |
-
-无论归属判定通过哪个阶段完成，最终都会生成一份完整的 Git diff 报告：
-
-- 对比对象：当前请求的原始字节序列 vs 该 Session 上一次请求的原始字节序列
-- 对比方式：unified diff（逐字节/逐行）
-- 展示内容：所有差异，包括结构顺序变化、列表元素顺序变化、动态内容、空白字符变化等
-
-**实现方式**：使用 Go 的 `sergi/go-diff` 库，生成 unified diff 格式的输出。
-
-**示例输出**：
-```diff
---- a/turn_12_raw.json
-+++ b/turn_13_raw.json
-@@ -1,6 +1,6 @@
- {
-   "system": "你是一个助手",
--  "tools": [{"name":"write_file"}, {"name":"read_file"}],
-+  "tools": [{"name":"read_file"}, {"name":"write_file"}],
-   "messages": [...]
- }
-```
-
-**差异类型自动分类（解析 diff 行 + JSON 路径）**：
-
-| 差异类型 | 判定规则 |
-|---------|---------|
-| `structure_order_changed` | 变更涉及顶层字段的排列顺序 |
-| `tools_order_changed` | 变更在 tools 数组内，仅涉及元素顺序 |
-| `tools_definition_changed` | 变更在 tools 数组内，涉及定义内容 |
-| `messages_order_changed` | 变更在 messages 数组内，仅涉及元素顺序 |
-| `message_content_changed` | 变更在某条消息的 content 字段 |
-| `system_prompt_changed` | 变更在 system 字段 |
-| `model_changed` | 变更在顶层 model 字段 |
-| `parameter_changed` | 变更在 temperature、max_tokens 等参数 |
-| `whitespace_only` | diff 仅包含空白字符变更 |
-| `dynamic_content` | 变更包含时间戳、UUID 等动态模式 |
-
-#### 3.6 确定性优化器（可选，默认关闭）
-
-优化器的核心逻辑：**以基准请求的结构为模板，将当前请求的内容映射进去，同时处理动态内容和工具顺序**。
-
-**数据来源**：
-
-从当前 Session 的数据库中获取**最近一次 `upstream_cache_hit = true` 的请求**作为基准（baseline）。如果不存在命中记录，则跳过优化（或使用通用确定性排序作为降级方案）。
-
-**优化流程**：
-
-1. **结构映射**  
-   当前请求的各段内容保持不变，但按基准请求的**排列顺序**重新排列。
-
-2. **工具确定性重排**  
-   对 `tools` 数组按 `name` 字段做字典序排序。
-
-3. **动态内容识别与追加**  
-   将当前请求与基准请求进行逐条对比，识别出**变化的部分**。
-
-   **优化操作**：
-   - **用基准请求的消息恢复前缀**（上游缓存的是基准的字节）
-   - **将当前请求中变化或新增的消息追加到 messages 数组末尾**
-
-   示例：
-   ```
-   基准请求（已命中缓存）：
-   messages: [
-     {role: "user", content: "今天是2026-07-23，请帮我写代码"}
-   ]
-
-   当前请求（会 miss）：
-   messages: [
-     {role: "user", content: "今天是2026-07-24，请帮我写代码"}
-   ]
-
-   优化后：
-   messages: [
-     {role: "user", content: "今天是2026-07-23，请帮我写代码"},  ← 恢复基准前缀
-     {role: "user", content: "今天是2026-07-24，请帮我写代码"}   ← 变化追加到末尾
-   ]
-   ```
-
-   **原理**：上游缓存匹配的是基准请求的字节前缀。如果变化消息留在原位，前缀被破坏，上游仍然 MISS。用基准内容恢复前缀后，上游前缀匹配成功 → HIT，模型在末尾看到最新内容。
-
-4. **优化记录保存**  
-   - 每个 Turn 同时存储 `raw_request` 和 `optimized_request`
-   - Dashboard 中并排展示优化前后的对比（Git diff）
-
-**局限**：优化器不修改 `system` 字段。当 `system` 变更导致上游缓存失效后，在新的 `system` 前缀被上游缓存之前，优化器无法恢复命中率。这是预期行为——`system` 是会话级别的稳定上下文，不应频繁变更。
-
-**降级策略**：如果 Session 尚无命中记录，则使用通用确定性排序（按 `name` 排序 `tools`、固定顶层字段顺序）作为降级方案。
-
-#### 3.7 TTL 与缓存清理
-
-Session 的 TTL 与上游缓存 TTL 对齐（默认 300 秒，可配置）。TTL 过期后，该 Session 的所有路径从内存 Radix Tree 中移除，但历史数据保留在持久化存储中供查询。
-
-后台协程定期扫描（每 30 秒），移除过期的树节点。
-
-#### 3.8 最小干预原则
-
-代理的核心职责是**诊断**而非**改造**。转发给上游的请求遵循以下原则：
-
-- **只改 `messages` 数组**：仅对 `messages` 中的 `content` 字段进行必要的确定性改造
-- **其他字段完全透传**：`model`、`temperature`、`max_tokens`、`tools`、`tool_choice`、`response_format` 等所有其他字段**原封不动**转发
-
-
-### 四、本地模型训练器（Local Model Trainer）
-
-这是 Chiral-Recall 的个人化插件功能。每个 Session 的请求-响应轨迹天然构成了一个高质量的训练数据集——包含用户的 prompt、工具的调用序列、以及模型的响应。
-
-#### 4.1 数据收集
-
-每个 Turn 自动记录以下结构化数据：
-
-```json
-{
-  "session_id": "ses_abc123",
-  "turn_id": 42,
-  "timestamp": "2026-07-23T14:32:05Z",
-  "input": {
-    "system": "你是一个编程助手",
-    "messages": [...],
-    "tools": [...]
-  },
-  "output": {
-    "response": "...",
-    "tool_calls": [...]
-  },
-  "metadata": {
-    "cache_hit": false,
-    "diff_type": "tools_order_changed",
-    "provider": "openai",
-    "model": "gpt-4o"
-  }
+```text
+PromptView {
+  provider, model,
+  system,                      // Anthropic 顶层；OpenAI 可能是 system 消息
+  messages[],                  // 有序；role + content（字符串或内容块）
+  tools[],                     // 有序；name + schema + 其他定义字段
+  tool_choice,
+  cache_control,               // Anthropic
+  response_format?,            // 是否进入 prompt 由 provider 决定
 }
 ```
 
-**数据格式标准化**：所有 Session 数据统一转换为 Alpaca/ShareGPT 格式，兼容主流微调框架（LLaMA-Factory、Axolotl、Unsloth 等）。
+**不进入 PromptView 的东西**：
 
-#### 4.2 训练触发
+- 顶层 JSON key 的顺序；
+- 字符串外的空白、缩进、换行；
+- 等价的 JSON 转义（`\u4e2d` 与“中”）；
+- `temperature`、`max_tokens`、`stream`、`top_p` 等采样 / 传输参数；
+- HTTP header、query string、请求时间。
 
-支持两种训练触发方式：
+这些可以进入 `HttpView`（用于字节级证据），但**不能单独作为 cache miss 的原因**。主流 provider 都是解析 JSON 后组装 prompt；把顶层 key 顺序变化标成“miss 原因”会产生看似有用、实际误导的建议。
 
-| 触发方式 | 说明 | 适用场景 |
-|---------|------|---------|
-| **手动触发** | 用户通过 CLI 命令 `chiral-recall train` 手动触发 | 积累到一定数量后一次性训练 |
-| **定时触发** | 按配置的时间间隔自动检查并触发增量训练 | 持续积累、渐进式更新 |
+### 3.2 规范化与哈希
 
-训练完成后，自动记录模型版本、训练集大小、loss 曲线等元数据。
+- `prompt_hash = HMAC-SHA256(salt, canonical(PromptView))`，用于身份 / 去重。
+- `canonical` 保留消息顺序、工具顺序、内容字节；不做排序。
+- **动态内容归一化只用于 session 身份**（时间戳、UUID、request-id 等替换为占位符），**绝不用于缓存命中模拟**：上游看到的是原始内容，归一化后的哈希不能代表 token 前缀。
+- session id 使用 HMAC + 本地 salt，避免可预测哈希被用于跨用户缓存探测。
 
-#### 4.3 模型输出
+### 3.3 两个 diff 层
 
-训练产出为轻量级小模型（1B-7B 参数），部署在本地：
+1. **`prompt_diff`**：结构化、逻辑层；决定“是否可能 miss、从哪里开始 miss”。主视图。
+2. **`byte_diff`**：原始 JSON 字节 diff；证据层。只在需要定位转义 / 编码问题时展开。
 
-| 部署方式 | 适用场景 |
-|---------|---------|
-| Ollama 集成 | 一键导入，`ollama run chiral-recall` |
-| llama.cpp GGUF 格式 | 纯 CPU 推理，资源受限环境 |
-| Transformers 格式 | 开发调试 |
+任何“原因”结论必须来自 `prompt_diff`；`byte_diff` 只能解释“为什么字节不同”，不能单独解释“为什么缓存没命中”。
 
-#### 4.4 插件特性
+---
 
-- **默认关闭**：通过 `ENABLE_LOCAL_MODEL=false`（默认）控制，不影响核心代理性能
-- **数据隐私**：所有数据 100% 留在本地，永不外传
-- **增量训练**：支持在已有模型基础上增量训练，无需重新从零开始
-- **小参数量**：训练 1B-3B 小模型，消费级 GPU（6-8GB 显存）即可完成
-- **个人专属**：模型学会的是“你的代码风格”、“你的项目结构”、“你的常用工具调用模式”
+## 4. 请求前缀 DAG 与 Session 身份
 
-#### 4.5 与 Chiral-Recall 的协同
+### 4.1 为什么需要 DAG
 
-训练好的小模型可以与 Chiral-Recall 形成正向循环：
+旧的三阶段归属把“消息集合哈希”当作 session 判据，但缓存是**顺序敏感**的；而且正常对话每轮都会多一条 assistant 消息，集合哈希必然不匹配。结果是：长回复拆 session，短回复被误标 `dynamic_content`。
 
-```
-Chiral-Recall 收集 Session 数据
-        ↓
-训练本地小模型（学习你的项目上下文）
-        ↓
-小模型辅助优化器：预测当前请求应该映射到哪个基准结构
-        ↓
-更高的缓存命中率
-        ↓
-更高质量的 Session 数据
-        ↓
-小模型持续进化
-```
+正确的模型是**请求前缀 DAG**：
 
+- 每个请求是一个节点；
+- 节点的 parent 是“它的 prompt 是当前 prompt 的**严格前缀**”的最近节点；
+- session 是从根到叶的路径；
+- 分支 = 同一前缀下出现不同后缀（regenerate、换问题、并行子 agent）。
 
-### 五、存储架构
+### 4.2 节点与边
 
-采用分层存储方案：
-
-| 层级 | 存储内容 | 存储方案 | 用途 |
-|------|---------|---------|------|
-| L1 | 请求前缀索引 | 内存 Radix Tree | 实时 LCP 匹配 |
-| L2 | 完整请求体 | 文件系统（按 session/turn 分层） | Diff 展示、归属判断 |
-| L3 | 元数据 | SQLite | 结构化查询、Dashboard 聚合 |
-| L4 | 训练数据集 | 文件系统（JSONL 格式） | 本地模型训练 |
-
-存储目录结构：
-```
-/data/
-  ├── meta.db                    # SQLite: sessions + turns 元数据
-  ├── blobs/
-  │     └── {session_id}/{turn_id}_*.json
-  ├── datasets/                  # 训练数据集
-  │     ├── raw/                 # 原始 Turn 数据
-  │     └── formatted/           # Alpaca/ShareGPT 格式
-  └── models/                    # 训练产出的小模型
-        ├── checkpoint-latest/
-        └── releases/
+```text
+Node {
+  request_id,          // HMAC(canonical PromptView)
+  session_id,          // 根节点 id（稳定）
+  parent_id,           // 最长前缀父节点；无则为 null
+  branch_id,           // 分叉标识
+  turn_number,         // 从根到该节点的深度
+  prompt_hash,
+  prompt_tokens,       // 来自响应 usage，若未知则 null
+  created_at,
+}
 ```
 
+Parent 选择顺序：
 
-### 六、Web Dashboard
+1. **Append-only 精确匹配**：当前 `messages` 的前 N 条与候选节点逐条相等，且 system/model 相等；取 turn 最大者。
+2. **最长公共 prompt 前缀**：按 `PromptView` 的规范字节 / token 前缀匹配；超过最小单元长度才认为同会话。
+3. **客户端 alias**：如果客户端提供了稳定 ID，且它的历史前缀与当前兼容，可以把它作为 alias；**不直接用客户端 ID 当 session id**。
+4. 都不满足 → 新根节点（新 session）。
 
-纯静态 HTML + JavaScript：
+### 4.3 Session ID
 
-- 左侧：所有会话列表，显示 Turn 数量、命中率、总成本、提供商
-- 右侧：选中会话的 Turn 时间线
-- Diff 详情：Side-by-side 差异视图
-- 优化对比：优化前 vs 优化后的并排展示
-- 训练状态：数据集大小、训练进度、模型版本
-- 导出功能：导出 Session 完整报告 / 训练数据集
+- 根节点 ID 即 session id：`cr_s_<base32(HMAC(salt, canonical_root_prompt)[:16])>`。
+- 后续轮次继承根 ID；不因 prefix 变化而改变。
+- `prefix_id` 是当前节点 prompt 的哈希，用于定位“从哪一轮开始分叉”。
+- `client_session_id` 只作为 alias / 质量标记：`absent | valid | unstable | fake | conflict`。
 
+### 4.4 三阶段 / n-gram 的定位
 
-### 七、部署与使用
+n-gram 相似度仍然有用，但只用于：
 
-#### Docker 部署
+- 前缀完全断裂后，判断“这是不是同一个对话的编辑版本”；
+- 作为 UI 的“可能相关会话”提示。
 
-```bash
-docker run -d \
-  -p 9881:9881 \
-  -v ./data:/data \
-  -e PROVIDER=openai \
-  -e UPSTREAM_URL=https://api.openai.com/v1 \
-  -e OPENAI_API_KEY=sk-xxx \
-  -e TTL_SECONDS=300 \
-  -e ENABLE_LOCAL_MODEL=false \
-  chiral-recall:latest
+它**不能**作为缓存命中判据，也不能覆盖真正的 diff 类型。旧实现里 `diffType = "dynamic_content"` 会覆盖真实 diff，这是错误的；新实现只把 n-gram 结果放在 `session_confidence` 字段。
+
+### 4.5 并发
+
+- 每个 session 一把锁；节点创建、turn 编号、unit 持久化在同一临界区。
+- `turn_number` 来自 DAG 深度，不是全局计数器；并行 tool call 不会撞号。
+- SQLite 使用 WAL + busy timeout；backfill 失败要记录并重试，不能吞。
+
+### 4.6 上游身份传播（provider-specific）
+
+“session id”不是一个跨 provider 通用的字段。代理只在对应 provider 有真实机制时传播；没有机制时，session id 只用于本地观测。
+
+| Provider | 字段 / 头 | 真实作用 | 策略 |
+|---|---|---|---|
+| DeepSeek | 无 | 纯前缀单元缓存，不认 session id / prompt_cache_key | **不注入**；session id 只用于本地 |
+| OpenAI-compatible（OpenAI、Azure、OpenRouter、vLLM…） | `prompt_cache_key` | 缓存路由 / 分区；不是命中保证 | 缺省时填；稳定会话级；不要每请求换 |
+| xAI | `x-grok-conv-id` 头或 `prompt_cache_key` | 与 prompt_cache_key 等价，body 优先 | 可选；二选一即可 |
+| Anthropic | `diagnostics.previous_message_id` | 官方返回 `cache_miss_reason` | 强烈建议；保存上一条 `msg_...`，同分支才注入 |
+| Anthropic | `metadata.user_id` | 滥用追踪，不是缓存键 | 仅缺省时填；不要承诺提升命中 |
+| 任意 | `X-Chiral-Session-Id` | 可观测 / 客户端复用 | 响应头返回；请求头可回传 |
+
+规则：
+
+- 只发送 **HMAC(salt, session_id)** 的短形式，不发送原始客户端 ID；客户端 ID 只作为 alias / 质量标记。
+- `prompt_cache_key` 默认只在缺失时填（`fill`）；客户端已有稳定值时保留。只有发现它“每请求都变 / 与同一前缀冲突”时才在显式配置下替换。
+- DeepSeek 请求不要加任何身份字段；多出来的字段对缓存没有收益。
+- Anthropic 的 `previous_message_id` 必须属于同一条分支；客户端 regenerate / 重试时不要跨分支注入。
+
+---
+
+## 5. 缓存单元模型（DeepSeek 主目标）
+
+这是整个项目的核心。没有 tokenizer 时，模型是**近似**的；有 tokenizer 时，模型是**精确**的。两种模式都保留，UI 必须区分。
+
+### 5.1 单元定义
+
+```text
+CacheUnit {
+  unit_id,
+  session_id,
+  kind: request_end | output_end | common_prefix | fixed_interval,
+  token_len,          // 单元 token 长度（精确或估计）
+  bytes,              // 单元的规范 prompt 字节（前 token_len 对应的字节；近似模式存完整前缀）
+  created_at,
+  expires_at,
+  confidence: exact | anchored | approximate,
+}
 ```
 
-环境变量说明：
+- `request_end`：一次成功请求的完整 prompt（用户输入结束位置）。长度 = 响应的 `prompt_tokens`。
+- `output_end`：prompt + 模型输出。长度 = `prompt_tokens + completion_tokens`。需要知道客户端如何把 assistant 消息拼回下一轮；如果无法确定，标 `approximate`。
+- `common_prefix`：两个请求的公共前缀；长度 ≥ 最小可缓存长度时持久化。DeepSeek 在 `A+B` / `A+C` 之后会持久化 `A`，对应这个类型。
+- `fixed_interval`：长 prompt / 长输出按固定间隔切分；provider 未公开间隔时标 `approximate`。
 
-| 变量 | 默认值 | 描述 |
-|------|--------|------|
-| `PROVIDER` | (必需) | `openai` 或 `anthropic` |
-| `UPSTREAM_URL` | (必需) | LLM 提供商 API 地址 |
-| `OPENAI_API_KEY` | (条件必需) | OpenAI API 密钥 |
-| `ANTHROPIC_API_KEY` | (条件必需) | Anthropic API 密钥 |
-| `TTL_SECONDS` | 300 | Session TTL |
-| `SESSION_SIMILARITY_THRESHOLD` | 0.80 | n-gram 相似度阈值 |
-| `ENABLE_OPTIMIZER` | false | 是否启用优化器 |
-| `ENABLE_LOCAL_MODEL` | false | 是否启用本地模型训练器 |
+### 5.2 命中判定
 
-#### 客户端接入
+对当前请求的 prompt token 序列 `P`：
 
-仅需修改一行配置：
-
-```python
-# OpenAI
-client = OpenAI(base_url="http://localhost:9881")
-
-# Anthropic  
-client = Anthropic(base_url="http://localhost:9881")
+```text
+matched = { u in units : u.expires_at > now
+                       and len(u) <= len(P)
+                       and P[0:len(u)] == u.tokens }
+hit_tokens = max(len(u) for u in matched)   // 最长匹配单元
+miss_tokens = prompt_tokens - hit_tokens
 ```
 
-#### Dashboard 访问
+- 单元是前缀，最长的匹配单元包含所有更短的匹配；所以取 `max`，不是求和。
+- 若没有任何单元匹配，`hit_tokens = 0`。
+- 预测结果标 `predicted`；与响应里的 `prompt_cache_hit_tokens` 对比，记录误差。
 
-浏览器打开 `http://localhost:9881/dashboard`
+### 5.3 Token 化模式
 
+| 模式 | 输入 | 精度 | 用途 |
+|---|---|---|---|
+| `exact` | provider tokenizer | 精确 token 边界 | 生产级预测；需要适配器 |
+| `anchored` | 响应 `prompt_tokens` + 字节公共前缀比例 | ± 几 % | 无 tokenizer 时的默认 |
+| `approximate` | 字节 / 4 或字符估算 | 低 | 只用于展示“大致位置” |
 
-### 八、与现有方案的对比
+**anchored 模式**的做法：
 
-| 功能 | Chiral-Recall | Sors | catop | Cachecatch | vLLM metrics |
-|------|---------------|------|-------|------------|--------------|
-| 开源代理 | ✅ | ✅ | ❌ | ❌ | ❌ |
-| Docker 部署 | ✅ | ❌ | ❌ | ❌ | ✅ |
-| 零代码接入 | ✅ | ✅ | ❌ | ❌ | ❌ |
-| 多提供商支持 | ✅ | ❌ | ❌ | ❌ | ❌ |
-| 本地模拟缓存 | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Git diff 可视化 | ✅ | ❌ | ❌ | ❌ | ❌ |
-| 三阶段归属 | ✅ | ❌ | ❌ | ❌ | ❌ |
-| 基于基准的优化器 | ✅ | ❌ | ❌ | ❌ | ❌ |
-| 个人化模型训练 | ✅ | ❌ | ❌ | ❌ | ❌ |
-| 无需外部服务 | ✅ | ✅ | ✅ | ✅ | ✅ |
+1. 用上一次响应的 `prompt_tokens` 作为该请求 prompt 的 token 长度锚点。
+2. 计算当前 prompt 与单元 bytes 的**字节公共前缀** `b`。
+3. 估计 `unit_tokens ≈ round(unit_token_len * b / len(unit_bytes))`，并标记误差范围。
+4. 只用它判断“是否很可能命中”，不用于计费。
 
+### 5.4 单元持久化与 TTL
 
-### 九、技术选型
+- 单元只在**成功响应**之后创建；请求失败 / 4xx 不创建。
+- DeepSeek 缓存构建需要数秒：刚返回的单元在下一请求立刻到达时可能还没持久化；模型要有 `persist_delay`（例如 2–10 秒）并把这段时间内的预测标为 `uncertain`。
+- TTL 按 provider：
+  - DeepSeek：小时到天（配置，默认 6 小时；不保证）。
+  - OpenAI：按 breakpoint / 模型 TTL。
+  - Anthropic：5 分钟或 1 小时。
+- 过期单元不删除历史，只标记 `expired`；重新命中时复活。
 
-| 组件 | 选型 | 理由 |
-|------|------|------|
-| 语言 | Go | 轻量、并发高、Docker 友好 |
-| HTTP 框架 | 标准库 net/http | 无外部依赖 |
-| 内存缓存 | radixtree | 内存效率高 |
-| Diff 引擎 | sergi/go-diff | 复用成熟的 diff 算法 |
-| 元数据存储 | SQLite | 嵌入式、零运维 |
-| 长文本存储 | 文件系统 | 无大小限制 |
-| 模型训练 | LLaMA-Factory / Unsloth | 主流微调框架 |
-| 模型部署 | Ollama / llama.cpp | 本地推理 |
-| 前端 | 静态 HTML + diff2html | 无需构建工具 |
-| 部署 | Docker + 挂载卷 | 一键启动 |
+### 5.5 为什么不能只用 LCP
 
+旧实现 `simulatedHit = LCP >= 200 bytes` 有三个错误：
 
-### 十、结论
+1. **长度阈值错**：200 字节不是任何 provider 的最小缓存长度。
+2. **匹配对象错**：LCP 是“任意公共前缀”，而 DeepSeek 要求“完整匹配缓存单元”。
+3. **时序错**：在 `Insert` 之后算 LCP，会匹配到自己；必须先算预测，再插入。
 
-Chiral-Recall 填补了市场上一个真实存在的空白：一个通用的、Docker 化的、能精确到字节级别展示每次缓存未命中原因并自动进行对比诊断的代理。同时，它通过本地模型训练器，将诊断过程中积累的 Session 数据转化为个人专属的小模型，形成“诊断 → 积累 → 学习 → 优化”的正向循环。
+新模型必须回答“匹配了哪个单元、这个单元是否已持久化、是否过期”，而不是“公共前缀有多长”。
 
-> **“Misses are silent.”**
->
-> **Chiral-Recall 的使命：让 Miss 不再沉默。**
+### 5.6 校准
+
+每次响应后：
+
+```text
+error = predicted_hit_tokens - actual_prompt_cache_hit_tokens
+```
+
+按 provider / model / 单元类型聚合误差，定期调整：
+
+- 最小单元长度；
+- 固定间隔；
+- 字节→token 比例；
+- persist_delay。
+
+如果预测长期偏差大，UI 要明确显示“本地预测不可信，以 usage 为准”，而不是继续画一条漂亮但错误的曲线。
+
+---
+
+## 6. 差异诊断：从“字节”回到“前缀”
+
+### 6.1 结构化 diff
+
+`prompt_diff` 输出：
+
+```text
+PromptDiff {
+  kind: append_only | suffix_changed | mid_history_changed |
+        system_changed | tools_changed | model_changed |
+        cache_control_changed | dynamic_content | http_only | provider_side,
+  first_divergence: {
+    path: "messages[3].content" | "tools[2].function.parameters" | "system",
+    message_index?, tool_index?,
+    char_offset, estimated_token_offset,
+    old, new
+  },
+  changes: [...]
+}
+```
+
+### 6.2 分类表
+
+| 类型 | 判定 | 是否可能造成 miss | 建议 |
+|---|---|---|---|
+| `append_only` | 旧消息逐条不变，只在尾部新增 | 否（应命中上一单元） | 什么都不做 |
+| `suffix_changed` | 只有最后一条 / 尾部消息变化 | 是，命中到上一单元为止 | 保留前缀，尾部追加 |
+| `mid_history_changed` | 中间消息内容 / 顺序变化 | 是，从该点起全 miss | 修客户端；不要自动重写 |
+| `system_changed` | system 文本变化 | 是，通常全 miss | 把动态内容移出 system |
+| `tools_changed` | 工具定义 / 顺序变化 | 是，从 tools 开始 miss | 固定 tools 顺序与定义 |
+| `model_changed` | model 变化 | 是（不同缓存域） | 不要在同一会话切模型 |
+| `cache_control_changed` | Anthropic breakpoint 变化 | 是 | 稳定 breakpoint |
+| `dynamic_content` | 变化叶子含时间戳 / UUID / session id | 是（真实前缀变化） | 移出前缀，或接受 |
+| `http_only` | 只有顶层 key 顺序 / 空白 / 转义变化 | **否** | 不要展示为 miss 原因 |
+| `provider_side` | 无 prompt 变化但 actual miss | 是（TTL / 单元未持久化 / 路由 / best-effort） | 标注 provider 侧原因，不要甩锅给用户 |
+
+### 6.3 最早分歧
+
+缓存是前缀匹配，所以**最早**的 prompt-visible 变化决定 miss 起点；后面的变化可能是“陪跑”。原因排序必须按 `first_divergence` 的位置，而不是按 diff 行数或“哪个字段看起来更严重”。
+
+如果 `prompt_diff` 为空但 actual miss：
+
+- 检查单元是否过期 / 未持久化 / persist_delay；
+- 检查 provider 是否按 machine / user / key 隔离；
+- 检查 `prompt_cache_key` 是否变化（OpenAI 路由）；
+- 标 `provider_side`，并保留 actual usage 作为唯一结论。
+
+### 6.4 字节级证据
+
+`byte_diff` 仍然保留：
+
+- 定位 JSON 转义、编码、BOM、换行差异；
+- 展示“第 N 个字节”给需要的人；
+- **不参与原因分类**，除非 provider 明确按原始字节缓存（少数自建网关）。
+
+---
+
+## 7. 优化器：前缀保持，语义安全
+
+### 7.1 目标
+
+让当前请求**完整包含**一个已持久化的缓存单元，同时不改变模型看到的语义。注意：不是“让字节更像”，而是“让 token 前缀包含单元”。
+
+### 7.2 安全等级
+
+| 等级 | 操作 | 默认 | 语义风险 |
+|---|---|---|---|
+| **S0** | 什么都不做 | 是 | 无 |
+| **S1** | 按 baseline 的 tools 顺序 / 结构重排 | 可配置 | 低（tool 顺序可能影响模型行为） |
+| **S2** | baseline 前缀 + 追加新的尾部消息 | 显式开启 | 中（模型会看到旧上下文 + 新问题） |
+| **S3** | 改写历史消息 / 把变化内容插到前缀 | 禁止自动 | 高（破坏 tool 调用配对、重复内容） |
+
+### 7.3 S2 的正确形式
+
+如果当前请求是 `A+B+C'`，而 `A+B` 是已命中单元：
+
+- 保留 `A+B` 的完整消息；
+- 把 `C'` 作为**新的尾部 user 消息**追加；
+- 不要让 `C'` 替换 `C` 后仍声称前缀是 `A+B`（那会破坏单元）；
+- 明确告诉用户：模型看到的是 `A+B+C'`，不是原来的 `A+B+C`；在需要严格语义时不要开启。
+
+如果变化在中间（`A+B'+C`），S2 也不能假装前缀没变；只能：
+
+- 保留 `A`（如果 `A` 是单元），把 `B'+C` 追加到后面；或
+- 不优化，提示用户修复上游。
+
+### 7.4 前置条件
+
+- baseline 必须是**actual hit** 的请求，不是 predicted；
+- baseline 的单元必须未过期、已持久化；
+- 当前请求与 baseline 的 `system` / `model` 必须相同；
+- tool call / tool result 必须成对保留；
+- 输出必须带 diff 预览和“语义已改变”标记；
+- 默认关闭。
+
+### 7.5 旧实现的问题
+
+旧 `appendChangedMessages` 用 baseline 的消息前缀 + 把“不同的消息”追加到末尾。它有三个问题：
+
+1. 可能重复同一条消息；
+2. 可能把 assistant tool_use 与 tool result 拆开；
+3. 可能让模型看到“旧内容 + 新内容”的重复上下文。
+
+新实现不允许默认开启这种变换；S2 必须按“消息对”重组，并通过 tool 配对校验。
+
+---
+
+## 8. 观测、数据模型与 API
+
+### 8.1 表
+
+```text
+sessions(id, root_request_id, provider, model,
+         client_session_id, client_quality,
+         created_at, last_seen,
+         turn_count, cache_hits, cache_misses, cache_unknown,
+         prompt_tokens, cached_tokens, cache_write_tokens, output_tokens)
+
+requests(request_id, session_id, parent_id, branch_id, turn_number,
+         prompt_hash, prompt_tokens, created_at)
+
+turns(turn_id, request_id, response_id, status,
+      prompt_tokens, cached_tokens, cache_write_tokens, output_tokens,
+      cache_hit, predicted_hit_tokens, diff_kind, cache_miss_reason,
+      latency_ms, created_at)
+
+cache_units(unit_id, session_id, kind, token_len, bytes,
+            created_at, expires_at, confidence)
+
+provider_events(id, request_id, provider, kind, payload, created_at)
+```
+
+### 8.2 指标
+
+- `actual_cache_ratio = cached_tokens / prompt_tokens`（unknown 时 null）；
+- `predicted_cache_ratio`；
+- `prediction_error`；
+- `wasted_tokens = prompt_tokens - cached_tokens`；
+- `cost_saved` / `cost_wasted`（价格表可配置）；
+- `session_fragmentation`：一个真实对话被拆成多个 session 的比例；
+- `cause_ranking`：按最早分歧聚合。
+
+### 8.3 API
+
+- `GET /api/sessions`：分页、筛选、排序；
+- `GET /api/sessions/{id}`：session + turns + unit 摘要；
+- `GET /api/turns/{id}`：usage、prompt_diff、byte_diff、cache units；
+- `GET /api/turns/{id}/diff?mode=prompt|bytes|optimized`；
+- `GET /api/units?session_id=`：单元时间线；
+- `GET /api/stats/overview`：聚合；
+- `GET /api/events`：SSE 实时 tail。
+
+所有 `200` 的 diff 接口在“无 diff”时返回 JSON `null`，不返回 `{diff:null,message}` 这种混合 envelope；前端按 nullable 处理。
+
+### 8.4 Dashboard 原则
+
+- 先回答“为什么 miss”，再回答“差了多少字节”；
+- 每个 turn 显示：actual hit ratio、predicted、first divergence、cause、cost；
+- `unknown` 显示为灰色，不要伪装成 MISS；
+- 原始 ANSI 不直接渲染；后端返回结构化 hunks；
+- 预测与实际不一致时，显示误差，不隐藏。
+
+---
+
+## 9. 并发、一致性与流式
+
+- **Attribution**：per-session mutex；DAG 节点创建原子；turn number 来自深度。
+- **Radix / prompt index**：读写锁；RemoveExpired 与 Insert 互斥。
+- **SQLite**：WAL + busy_timeout；单写连接；backfill 失败记录并重试。
+- **Streaming**：
+  - 用请求体的 `stream` 字段 + `Accept` 判定，不用字符串 `"stream: true"` 猜测；
+  - 透传上游状态码 / headers；
+  - 逐块 flush；
+  - 解析 OpenAI final usage chunk、Anthropic `message_start` / `message_delta`、DeepSeek final usage；
+  - usage 未到达时 turn 状态为 `pending` / `unknown`，不要先写 MISS；
+  - 流式结束后再计算 diff / 聚合。
+- **幂等**：同一 request_id 重试不重复创建节点 / unit；backfill 可重入。
+
+---
+
+## 10. 验证方法
+
+### 10.1 Golden replay
+
+录制真实客户端（DeepSeek 官方 SDK、Claude Code、Codex、Cline、Aider）的请求 / 响应（脱敏），回放代理，断言：
+
+- 一个真实对话 → 一个 session、N 个 turn；
+- append-only 轮次不出现 `dynamic_content`；
+- `A+B` → `A+B+C` 预测命中上一单元；
+- `A+B` → `A+C` 不命中 `A+B`；两次后公共前缀 `A` 可被 `A+D` 命中；
+- streaming / non-streaming 的 usage 结果一致；
+- 顶层 key 重排 / 空白变化 → `http_only`，不进入 cause ranking；
+- system 时间戳变化 → `dynamic_content` + 真实 miss；
+- 优化器关闭时，转发字节与客户端请求一致（除代理必要的 header / framing）。
+
+### 10.2 指标目标（不是当前结果）
+
+- append-only 会话碎片率：0；
+- predicted vs actual 的 hit-token 误差：目标 < 5%（按 provider 校准后）；
+- 误判原因率：目标 < 1%（以 actual miss + prompt_diff 为金标）；
+- 代理额外延迟：p50 < 5ms（不含上游）；
+- 关掉优化器时，语义零改变。
+
+### 10.3 反例测试
+
+- 在 `Insert` 之后算 LCP → 恒真；必须有回归测试防止。
+- 两个不同对话共享 system + 第一问 → 不能被硬合并。
+- 并行 tool call → turn number 不撞、blob 不覆盖。
+- SSE 没有 usage → `unknown`，不是 MISS。
+
+---
+
+## 11. 实现状态与路线
+
+| 能力 | 状态 |
+|---|---|
+| OpenAI-compatible `/v1/chat/completions` 诊断 | 已实现 |
+| 全路径 passthrough（`/v1/models`、`/v1/responses`、count_tokens…） | 已实现 |
+| 流式转发 + DeepSeek / OpenAI / Anthropic usage 解析 | 已实现 |
+| session 命中统计落库、unknown 计数 | 已实现 |
+| append-only 会话归属 fast path | 已实现（临时） |
+| 请求前缀 DAG / 分支 / 并行 | 设计完成，未实现 |
+| 缓存单元模型（DeepSeek） | 设计完成，未实现 |
+| prompt-visible diff / 最早分歧 | 设计完成，未实现 |
+| 安全优化器（S0–S2） | 设计完成；旧实现默认关闭 |
+| 三层身份（session / prefix / client） | 设计完成，未实现 |
+| Dashboard 重写 | 未开始 |
+
+路线：
+
+1. **兼容层**（本次）：OpenAI-compatible 路由 / 流式 / usage / passthrough / append-only / 统计。
+2. **算法层**：PromptView、请求 DAG、DeepSeek 单元模型、校准。
+3. **诊断层**：prompt_diff、最早分歧、cause ranking、API。
+4. **优化层**：S0–S2、预览、tool 配对校验。
+5. **UI**：重写 Dashboard，按“原因 → 证据 → 成本”组织。
+
+明确的 non-goals：
+
+- 不再把“顶层 JSON key 顺序 / 空白”当作 cache miss 原因；
+- 不再用“LCP ≥ 200 字节”判断命中；
+- 不再把 `metadata.user_id` 说成缓存键；
+- 不在没有 tokenizer 的情况下声称精确 token 级预测；
+- 不默认开启会改变语义的优化。
+
+---
+
+## 12. 参考
+
+- DeepSeek Context Caching: <https://api-docs.deepseek.com/guides/kv_cache>
+- DeepSeek Chat Completions: <https://api-docs.deepseek.com/api/create-chat-completion>
+- OpenAI Prompt caching: <https://developers.openai.com/api/docs/guides/prompt-caching>
+- xAI Prompt caching: <https://docs.grok.com/developers/advanced-api-usage/prompt-caching/maximizing-cache-hits>
+- Anthropic Messages (metadata / diagnostics): <https://platform.claude.com/docs/en/api/messages/create>

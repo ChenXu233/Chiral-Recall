@@ -33,6 +33,9 @@ var (
 
 func main() {
 	cfg := loadConfig()
+	if cfg.EnableOptimizer {
+		log.Println("WARNING: ENABLE_OPTIMIZER is experimental; it can rewrite messages and change conversation semantics")
+	}
 
 	// Initialize storage directories.
 	if err := os.MkdirAll(cfg.DataDir+"/blobs", 0755); err != nil {

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "generate:api": "openapi-typescript ../docs/swagger.json -o src/api/schema.ts",
-    "build": "vue-tsc -b && vite build",
+    "build": "vue-tsc -b && vite build && node -e \"require('fs').writeFileSync('dist/.gitkeep','')\"",
     "preview": "vite preview"
   },
   "dependencies": {

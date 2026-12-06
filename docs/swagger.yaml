@@ -1,19 +1,128 @@
+swagger: '2.0'
+info:
+  description: Cache miss diagnostics proxy API
+  title: Chiral-Recall API
+  contact: {}
+  version: '1.0'
+host: localhost:9881
 basePath: /
+paths:
+  /api/sessions:
+    get:
+      description: Get all sessions with cache statistics
+      produces:
+        - application/json
+      tags:
+        - sessions
+      summary: List sessions
+      responses:
+        '200':
+          description: OK
+          schema:
+            type: object
+            additionalProperties:
+              type: array
+              items:
+                $ref: '#/definitions/types.Session'
+  /api/sessions/{id}:
+    get:
+      description: Get session with all turns
+      produces:
+        - application/json
+      tags:
+        - sessions
+      summary: Get session detail
+      parameters:
+        - type: string
+          description: Session ID
+          name: id
+          in: path
+          required: true
+      responses:
+        '200':
+          description: OK
+          schema:
+            type: object
+            additionalProperties: true
+        '404':
+          description: not found
+          schema:
+            type: string
+  /api/turns/{id}/diff:
+    get:
+      description: Get diff between consecutive turns
+      produces:
+        - application/json
+      tags:
+        - turns
+      summary: Get turn diff
+      parameters:
+        - type: string
+          description: 'Turn ID (format: sessionID_turnNumber)'
+          name: id
+          in: path
+          required: true
+      responses:
+        '200':
+          description: OK (null when there is no previous turn)
+          schema:
+            $ref: '#/definitions/diff.DiffResult'
+            x-nullable: true
+        '400':
+          description: invalid turn id
+          schema:
+            type: string
+        '404':
+          description: blob not found
+          schema:
+            type: string
+  /api/turns/{id}/optimized-diff:
+    get:
+      description: Get diff between raw and optimized request (null when no optimization)
+      produces:
+        - application/json
+      tags:
+        - turns
+      summary: Get optimized diff
+      parameters:
+        - type: string
+          description: 'Turn ID (format: sessionID_turnNumber)'
+          name: id
+          in: path
+          required: true
+      responses:
+        '200':
+          description: OK (null when no optimization)
+          schema:
+            $ref: '#/definitions/diff.DiffResult'
+            x-nullable: true
+        '400':
+          description: invalid turn id
+          schema:
+            type: string
+        '404':
+          description: raw blob not found
+          schema:
+            type: string
 definitions:
   diff.DiffResult:
+    type: object
     properties:
       diff_type:
         type: string
       hunks:
+        type: array
         items:
           type: string
-        type: array
       raw:
         type: string
       stats:
         $ref: '#/definitions/diff.DiffStats'
-    type: object
+      optimizable:
+        type: boolean
+        x-nullable: true
   diff.DiffStats:
+    type: object
     properties:
       deletions:
         type: integer
@@ -21,8 +130,8 @@ definitions:
         type: integer
       lines:
         type: integer
-    type: object
   types.Session:
+    type: object
     properties:
       cache_hits:
         type: integer
@@ -40,80 +149,13 @@ definitions:
         type: integer
       updated_at:
         type: string
-    type: object
-host: localhost:9881
-info:
-  contact: {}
-  description: Cache miss diagnostics proxy API
-  title: Chiral-Recall API
-  version: "1.0"
-paths:
-  /api/sessions:
-    get:
-      description: Get all sessions with cache statistics
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            additionalProperties:
-              items:
-                $ref: '#/definitions/types.Session'
-              type: array
-            type: object
-      summary: List sessions
-      tags:
-      - sessions
-  /api/sessions/{id}:
-    get:
-      description: Get session with all turns
-      parameters:
-      - description: Session ID
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            additionalProperties: true
-            type: object
-        "404":
-          description: not found
-          schema:
-            type: string
-      summary: Get session detail
-      tags:
-      - sessions
-  /api/turns/{id}/diff:
-    get:
-      description: Get diff between consecutive turns
-      parameters:
-      - description: 'Turn ID (format: sessionID_turnNumber)'
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/diff.DiffResult'
-        "400":
-          description: invalid turn id
-          schema:
-            type: string
-        "404":
-          description: blob not found
-          schema:
-            type: string
-      summary: Get turn diff
-      tags:
-      - turns
-swagger: "2.0"
+      cache_unknown:
+        type: integer
+      input_tokens:
+        type: integer
+      output_tokens:
+        type: integer
+      cached_input_tokens:
+        type: integer
+      cache_creation_input_tokens:
+        type: integer

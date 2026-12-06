@@ -14,6 +14,7 @@ type Request struct {
 	ToolChoice json.RawMessage // preserved bytes
 	Params     []Param         // ordered key-value pairs
 	Raw        json.RawMessage // original request bytes — truth for diff
+	Stream     bool            // parsed from the top-level "stream" field
 }
 
 // Message represents a single message in the conversation.

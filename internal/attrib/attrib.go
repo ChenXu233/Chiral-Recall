@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/cache"
@@ -30,10 +32,13 @@ const defaultSimilarity = 0.80
 
 // Attributor orchestrates the three-stage session attribution process.
 type Attributor struct {
+	mu         sync.Mutex // serializes turn-number assignment for now
 	tree       *cache.RadixTree
 	blobs      *storage.BlobStore
 	threshold  int     // minimum LCP length for stage 1 (default 200)
 	similarity float64 // n-gram similarity threshold (default 0.80)
+	nextTurn   func(sessionID string, proposed int) int
+	lastTurn   map[string]int
 }
 
 // New creates an Attributor with default thresholds.
@@ -43,18 +48,48 @@ func New(tree *cache.RadixTree, blobs *storage.BlobStore) *Attributor {
 		blobs:      blobs,
 		threshold:  DefaultThreshold,
 		similarity: defaultSimilarity,
+		lastTurn:   make(map[string]int),
 	}
+}
+
+// SetNextTurn installs a callback that can move a proposed turn number past
+// existing turns in a session. This keeps regeneration / branch requests from
+// overwriting an existing turn's blob or colliding with its SQLite primary key.
+func (a *Attributor) SetNextTurn(fn func(sessionID string, proposed int) int) {
+	a.nextTurn = fn
 }
 
 // Attribute determines whether req belongs to an existing session or starts a new one.
 // Returns the session ID, the expected turn number, whether it's a new session,
 // a diff type annotation (empty unless Stage 3 matched), and any error.
 func (a *Attributor) Attribute(req *types.Request) (sessionID string, turnNumber int, isNew bool, diffType string, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
 	key := SerializeRequestCanonical(req)
 	candidates, _ := a.tree.LCP(key)
 
 	if len(candidates) == 0 {
 		return a.createNewSession(key, req)
+	}
+
+	// Prefer the most recent leaf when several share the same prefix.
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].TurnNumber > candidates[j].TurnNumber
+	})
+
+	// Fast path: the current request is an append-only continuation of a
+	// previous turn (normal chat growth, tool loops, multi-turn agents). This
+	// must be checked on the raw message prefix, not on an order-insensitive
+	// content-set hash: a normal turn adds assistant/tool messages.
+	for _, c := range candidates {
+		prevReq, loadErr := a.loadRequest(c.SessionID, c.TurnNumber)
+		if loadErr != nil {
+			continue
+		}
+		if isAppendOnlyContinuation(prevReq, req) {
+			return a.attributeTo(key, req, c.SessionID, c.TurnNumber+1, "")
+		}
 	}
 
 	// Stage 2: content-set hash comparison (run for ALL candidates,
@@ -89,6 +124,33 @@ func (a *Attributor) Attribute(req *types.Request) (sessionID string, turnNumber
 
 	// No candidate matched — create new session
 	return a.createNewSession(key, req)
+}
+
+// isAppendOnlyContinuation reports whether curr extends prev without changing
+// any previously-sent message. This is the normal shape of a chat turn:
+//
+//	prev: [system, user1]
+//	curr: [system, user1, assistant1, user2]
+//
+// Tool loops are also append-only (assistant tool_use + tool result). Comparing
+// the message prefix exactly is both cheaper and more correct than the
+// order-insensitive content-set hash used by the legacy fallback.
+func isAppendOnlyContinuation(prev, curr *types.Request) bool {
+	if prev.Provider != curr.Provider || prev.Model != curr.Model || prev.System != curr.System {
+		return false
+	}
+	if len(curr.Messages) <= len(prev.Messages) {
+		return false
+	}
+	for i := range prev.Messages {
+		if prev.Messages[i].Role != curr.Messages[i].Role {
+			return false
+		}
+		if !reflect.DeepEqual(prev.Messages[i].Content, curr.Messages[i].Content) {
+			return false
+		}
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +364,10 @@ func (a *Attributor) createNewSession(key []byte, req *types.Request) (sessionID
 	turnNumber = 1
 	isNew = true
 	diffType = ""
+	if a.lastTurn == nil {
+		a.lastTurn = make(map[string]int)
+	}
+	a.lastTurn[sessionID] = turnNumber
 
 	a.tree.Insert(key, sessionID, turnNumber, time.Now())
 
@@ -313,6 +379,16 @@ func (a *Attributor) createNewSession(key []byte, req *types.Request) (sessionID
 
 // attributeTo associates the request with an existing session.
 func (a *Attributor) attributeTo(key []byte, req *types.Request, sessID string, nextTurn int, dt string) (sessionID string, turnNumber int, isNew bool, diffType string, err error) {
+	if a.nextTurn != nil {
+		nextTurn = a.nextTurn(sessID, nextTurn)
+	}
+	// Async backfills may not have reached SQLite yet; keep an in-memory floor
+	// so a fast regeneration cannot reuse a turn number already handed out.
+	if last := a.lastTurn[sessID]; last >= nextTurn {
+		nextTurn = last + 1
+	}
+	a.lastTurn[sessID] = nextTurn
+
 	a.tree.Insert(key, sessID, nextTurn, time.Now())
 
 	if saveErr := a.saveRequest(sessID, nextTurn, key, req); saveErr != nil {

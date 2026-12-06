@@ -21,13 +21,13 @@ export async function fetchSessionDetail(id: string): Promise<SessionDetail> {
   return data as SessionDetail;
 }
 
-export async function fetchTurnDiff(sessionId: string, turnNumber: number): Promise<DiffResult> {
+export async function fetchTurnDiff(sessionId: string, turnNumber: number): Promise<DiffResult | null> {
   const turnId = `${sessionId}_${turnNumber}`;
   const { data, error } = await client.GET('/api/turns/{id}/diff', {
     params: { path: { id: turnId } },
   });
   if (error) throw new Error(`Failed to fetch diff`);
-  return data as DiffResult;
+  return (data as DiffResult | undefined) ?? null;
 }
 
 export async function fetchOptimizedDiff(sessionId: string, turnNumber: number): Promise<DiffResult | null> {
@@ -36,5 +36,5 @@ export async function fetchOptimizedDiff(sessionId: string, turnNumber: number):
     params: { path: { id: turnId } },
   });
   if (error) return null;
-  return data as DiffResult;
+  return (data as DiffResult | undefined) ?? null;
 }

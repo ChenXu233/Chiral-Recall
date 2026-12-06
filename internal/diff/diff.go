@@ -88,7 +88,7 @@ func GenerateDiff(prev, curr []byte) *DiffResult {
 	if isWhitespaceOnly(prev, curr) {
 		result.DiffType = TypeWhitespaceOnly
 		result.Hunks = hunks
-		result.Raw = dmp.DiffPrettyText(diffs)
+		result.Raw = rawFromHunks(hunks)
 		result.Stats = stats
 		classifyOptimizable(result)
 		return result
@@ -106,7 +106,7 @@ func GenerateDiff(prev, curr []byte) *DiffResult {
 	if isStructureOrderChanged(prev, curr, prevMap, currMap) {
 		result.DiffType = TypeStructureOrderChanged
 		result.Hunks = hunks
-		result.Raw = dmp.DiffPrettyText(diffs)
+		result.Raw = rawFromHunks(hunks)
 		result.Stats = stats
 		classifyOptimizable(result)
 		return result
@@ -116,7 +116,7 @@ func GenerateDiff(prev, curr []byte) *DiffResult {
 	if isDynamicContent(diffs) {
 		result.DiffType = TypeDynamicContent
 		result.Hunks = hunks
-		result.Raw = dmp.DiffPrettyText(diffs)
+		result.Raw = rawFromHunks(hunks)
 		result.Stats = stats
 		classifyOptimizable(result)
 		return result
@@ -127,7 +127,7 @@ func GenerateDiff(prev, curr []byte) *DiffResult {
 
 	result.DiffType = classifyDiffType(prevStr, currStr, prevMap, currMap, changedFields, diffs)
 	result.Hunks = hunks
-	result.Raw = dmp.DiffPrettyText(diffs)
+	result.Raw = rawFromHunks(hunks)
 	result.Stats = stats
 	classifyOptimizable(result)
 	return result
@@ -136,7 +136,7 @@ func GenerateDiff(prev, curr []byte) *DiffResult {
 // classifyNonJSON handles content that isn't valid JSON on both sides.
 func classifyNonJSON(result *DiffResult, diffs []diffmatchpatch.Diff, hunks []string, stats DiffStats, dmp *diffmatchpatch.DiffMatchPatch, prevStr, currStr string) {
 	result.Hunks = hunks
-	result.Raw = dmp.DiffPrettyText(diffs)
+	result.Raw = rawFromHunks(hunks)
 	result.Stats = stats
 	if prevStr == "" && currStr != "" {
 		result.DiffType = TypeParameterChanged
@@ -475,6 +475,13 @@ func matchesAnyDynamicPattern(word string) bool {
 // ---------------------------------------------------------------------------
 // Hunks
 // ---------------------------------------------------------------------------
+
+// rawFromHunks returns a plain unified-diff string. The previous
+// DiffPrettyText implementation embedded ANSI escapes, which browsers render as
+// literal control sequences and which cannot be colored by line prefix.
+func rawFromHunks(hunks []string) string {
+	return strings.Join(hunks, "\n")
+}
 
 // buildHunks groups diff operations into unified-diff-style hunk lines.
 func buildHunks(diffs []diffmatchpatch.Diff) []string {

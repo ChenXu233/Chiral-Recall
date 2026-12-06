@@ -5,6 +5,11 @@ export interface Session {
   turn_count: number;
   cache_hits: number;
   cache_misses: number;
+  cache_unknown: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  cache_creation_input_tokens: number;
   created_at: string;
   updated_at: string;
 }
@@ -21,6 +26,7 @@ export interface Turn {
     input_tokens: number;
     output_tokens: number;
     cached_input_tokens: number;
+    cache_creation_input_tokens?: number;
   };
 }
 

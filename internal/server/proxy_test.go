@@ -37,7 +37,7 @@ func TestProxyPipeline_NonStreaming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sqliteStore.Close()
+	t.Cleanup(func() { _ = sqliteStore.Close() })
 
 	tree := cache.New()
 	attributor := attrib.New(tree, blobStore)
@@ -56,6 +56,7 @@ func TestProxyPipeline_NonStreaming(t *testing.T) {
 		client: &http.Client{},
 	}
 
+	t.Cleanup(proxy.WaitForBackfill)
 	proxyServer := httptest.NewServer(http.HandlerFunc(proxy.HandleRequest))
 	defer proxyServer.Close()
 
@@ -124,11 +125,20 @@ func TestProxyPipeline_NonStreaming(t *testing.T) {
 }
 
 func TestProxyPipeline_UnknownProvider(t *testing.T) {
+	var gotPath string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
 	proxy := &Proxy{
-		config: ProxyConfig{UpstreamURL: "http://localhost:9999"},
+		config: ProxyConfig{UpstreamURL: upstream.URL},
 		client: &http.Client{},
 	}
 
+	t.Cleanup(proxy.WaitForBackfill)
 	proxyServer := httptest.NewServer(http.HandlerFunc(proxy.HandleRequest))
 	defer proxyServer.Close()
 
@@ -139,8 +149,11 @@ func TestProxyPipeline_UnknownProvider(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("expected 400, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("expected passthrough 200, got %d", resp.StatusCode)
+	}
+	if gotPath != "/v1/unknown" {
+		t.Errorf("expected upstream path /v1/unknown, got %q", gotPath)
 	}
 }
 
@@ -165,7 +178,7 @@ func TestProxyPipeline_OptimizedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sqliteStore.Close()
+	t.Cleanup(func() { _ = sqliteStore.Close() })
 
 	tree := cache.New()
 	attributor := attrib.New(tree, blobStore)
@@ -185,6 +198,7 @@ func TestProxyPipeline_OptimizedRequest(t *testing.T) {
 		client: &http.Client{},
 	}
 
+	t.Cleanup(proxy.WaitForBackfill)
 	proxyServer := httptest.NewServer(http.HandlerFunc(proxy.HandleRequest))
 	defer proxyServer.Close()
 
@@ -212,11 +226,16 @@ func TestProxyPipeline_OptimizedRequest(t *testing.T) {
 func TestSSERelay(t *testing.T) {
 	sseInput := "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\ndata: [DONE]\n\n"
 	reader, writer := io.Pipe()
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       reader,
+	}
 
 	resultCh := make(chan []byte, 1)
 	go func() {
 		recorder := httptest.NewRecorder()
-		buf := RelayStream(recorder, reader)
+		buf := RelayStream(recorder, resp)
 		resultCh <- buf
 	}()
 
@@ -239,7 +258,7 @@ func TestNewHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sqliteStore.Close()
+	t.Cleanup(func() { _ = sqliteStore.Close() })
 
 	tree := cache.New()
 	attributor := attrib.New(tree, blobStore)
@@ -263,6 +282,7 @@ func TestNewHandler(t *testing.T) {
 		},
 		client: &http.Client{},
 	}
+	t.Cleanup(proxy.WaitForBackfill)
 	handler := NewHandler(proxy, nil, nil)
 
 	req := httptest.NewRequest("GET", "/health", nil)
@@ -296,8 +316,8 @@ func TestNewHandler(t *testing.T) {
 	req4 := httptest.NewRequest("GET", "/unknown", nil)
 	w4 := httptest.NewRecorder()
 	handler.ServeHTTP(w4, req4)
-	if w4.Code != http.StatusNotFound {
-		t.Errorf("unknown route expected 404, got %d", w4.Code)
+	if w4.Code != http.StatusOK {
+		t.Errorf("unknown route should pass through, got %d", w4.Code)
 	}
 }
 
@@ -320,64 +340,6 @@ func TestSimulatedCacheHit(t *testing.T) {
 	}
 }
 
-func TestParseCacheHit(t *testing.T) {
-	tests := []struct {
-		name     string
-		response string
-		want     bool
-	}{
-		{name: "OpenAI no cache", response: `{"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":0}}}`, want: false},
-		{name: "OpenAI with cache", response: `{"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":50}}}`, want: true},
-		{name: "Anthropic no cache", response: `{"usage":{"input_tokens":100,"cache_read_input_tokens":0}}`, want: false},
-		{name: "Anthropic with cache", response: `{"usage":{"input_tokens":100,"cache_read_input_tokens":50}}`, want: true},
-		{name: "Invalid JSON", response: `invalid`, want: false},
-		{name: "Empty response", response: ``, want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := parseCacheHit([]byte(tt.response))
-			if got != tt.want {
-				t.Errorf("parseCacheHit(%q) = %v, want %v", tt.name, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestParseUsage(t *testing.T) {
-	tests := []struct {
-		name     string
-		response string
-		want     *types.Usage
-	}{
-		{name: "OpenAI usage", response: `{"usage":{"prompt_tokens":100,"completion_tokens":50,"cached_tokens":10}}`, want: &types.Usage{InputTokens: 100, OutputTokens: 50, CachedInputTokens: 10}},
-		{name: "Anthropic usage", response: `{"usage":{"input_tokens":200,"output_tokens":80,"cache_read_input_tokens":20}}`, want: &types.Usage{InputTokens: 200, OutputTokens: 80, CachedInputTokens: 20}},
-		{name: "No cached tokens", response: `{"usage":{"prompt_tokens":50,"completion_tokens":25}}`, want: &types.Usage{InputTokens: 50, OutputTokens: 25, CachedInputTokens: 0}},
-		{name: "Invalid JSON", response: `invalid`, want: nil},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := parseUsage([]byte(tt.response))
-			if !usageEqual(got, tt.want) {
-				t.Errorf("parseUsage(%q) = %+v, want %+v", tt.name, got, tt.want)
-			}
-		})
-	}
-}
-
-func usageEqual(a, b *types.Usage) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return a.InputTokens == b.InputTokens &&
-		a.OutputTokens == b.OutputTokens &&
-		a.CachedInputTokens == b.CachedInputTokens
-}
-
 func TestProxyPipeline_CreatesSession(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -397,7 +359,7 @@ func TestProxyPipeline_CreatesSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sqliteStore.Close()
+	t.Cleanup(func() { _ = sqliteStore.Close() })
 
 	tree := cache.New()
 	attributor := attrib.New(tree, blobStore)
@@ -416,6 +378,7 @@ func TestProxyPipeline_CreatesSession(t *testing.T) {
 		client: &http.Client{},
 	}
 
+	t.Cleanup(proxy.WaitForBackfill)
 	proxyServer := httptest.NewServer(http.HandlerFunc(proxy.HandleRequest))
 	defer proxyServer.Close()
 
@@ -476,7 +439,7 @@ func TestMultiTurnSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sqliteStore.Close()
+	t.Cleanup(func() { _ = sqliteStore.Close() })
 
 	tree := cache.New()
 	attributor := attrib.New(tree, blobStore)
@@ -495,6 +458,7 @@ func TestMultiTurnSession(t *testing.T) {
 		client: &http.Client{},
 	}
 
+	t.Cleanup(proxy.WaitForBackfill)
 	proxyServer := httptest.NewServer(http.HandlerFunc(proxy.HandleRequest))
 	defer proxyServer.Close()
 
@@ -595,7 +559,7 @@ func TestProxyPipeline_Streaming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sqliteStore.Close()
+	t.Cleanup(func() { _ = sqliteStore.Close() })
 
 	tree := cache.New()
 	attributor := attrib.New(tree, blobStore)
@@ -614,6 +578,7 @@ func TestProxyPipeline_Streaming(t *testing.T) {
 		client: &http.Client{},
 	}
 
+	t.Cleanup(proxy.WaitForBackfill)
 	proxyServer := httptest.NewServer(http.HandlerFunc(proxy.HandleRequest))
 	defer proxyServer.Close()
 

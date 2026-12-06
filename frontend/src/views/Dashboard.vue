@@ -42,7 +42,7 @@ async function onTurnSelect(turnNumber: number) {
   if (error) {
     diff.value = null;
   } else {
-    diff.value = data as DiffResult;
+    diff.value = (data as DiffResult | undefined) ?? null;
   }
   // Fetch optimized diff in parallel
   optimizedDiff.value = await fetchOptimizedDiff(selectedSessionId.value, turnNumber);

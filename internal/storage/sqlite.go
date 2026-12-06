@@ -23,16 +23,31 @@ func NewSQLiteStore(path string) (*SQLiteStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// 内存库（":memory:" 或 mode=memory）在每个连接上都是独立数据库，
-	// 连接池并发时读写会落到不同的库，表现为“数据写进去了但读不到”。
-	// 限制为单连接即可保证同一份内存库；顺带避免 SQLite 写锁竞争。
-	if strings.HasPrefix(path, ":memory:") || strings.Contains(path, "mode=memory") {
-		db.SetMaxOpenConns(1)
-	}
+	// One connection keeps in-memory databases consistent and removes SQLite
+	// write-lock contention from concurrent async backfills.
+	db.SetMaxOpenConns(1)
+
 	if err := db.Ping(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
+
+	memory := strings.HasPrefix(path, ":memory:") || strings.Contains(path, "mode=memory")
+	if !memory {
+		if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("enable WAL: %w", err)
+		}
+		if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("set busy timeout: %w", err)
+		}
+	}
+	if _, err := db.Exec("PRAGMA foreign_keys=ON"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("enable foreign keys: %w", err)
+	}
+
 	s := &SQLiteStore{db: db}
 	if err := s.migrate(); err != nil {
 		db.Close()
@@ -46,7 +61,7 @@ func (s *SQLiteStore) Close() error {
 	return s.db.Close()
 }
 
-// migrate creates the schema tables if they do not exist.
+// migrate creates the schema tables and adds columns introduced after v0.2.
 func (s *SQLiteStore) migrate() error {
 	sessions := `CREATE TABLE IF NOT EXISTS sessions (
 		id TEXT PRIMARY KEY,
@@ -55,6 +70,11 @@ func (s *SQLiteStore) migrate() error {
 		turn_count INTEGER DEFAULT 0,
 		cache_hits INTEGER DEFAULT 0,
 		cache_misses INTEGER DEFAULT 0,
+		cache_unknown INTEGER DEFAULT 0,
+		input_tokens INTEGER DEFAULT 0,
+		output_tokens INTEGER DEFAULT 0,
+		cached_input_tokens INTEGER DEFAULT 0,
+		cache_creation_input_tokens INTEGER DEFAULT 0,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);`
@@ -68,9 +88,37 @@ func (s *SQLiteStore) migrate() error {
 		diff_type TEXT,
 		input_tokens INTEGER,
 		output_tokens INTEGER,
-		cached_input_tokens INTEGER
+		cached_input_tokens INTEGER,
+		cache_creation_input_tokens INTEGER
 	);`
 	for _, stmt := range []string{sessions, turns} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+
+	// Columns added after the original schema. ALTER TABLE is idempotent via
+	// the PRAGMA check so existing data directories upgrade in place.
+	sessionColumns := [][3]string{
+		{"sessions", "cache_unknown", "INTEGER DEFAULT 0"},
+		{"sessions", "input_tokens", "INTEGER DEFAULT 0"},
+		{"sessions", "output_tokens", "INTEGER DEFAULT 0"},
+		{"sessions", "cached_input_tokens", "INTEGER DEFAULT 0"},
+		{"sessions", "cache_creation_input_tokens", "INTEGER DEFAULT 0"},
+	}
+	for _, col := range sessionColumns {
+		if err := s.addColumnIfMissing(col[0], col[1], col[2]); err != nil {
+			return err
+		}
+	}
+	if err := s.addColumnIfMissing("turns", "cache_creation_input_tokens", "INTEGER"); err != nil {
+		return err
+	}
+
+	for _, stmt := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, turn_number);`,
+	} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return err
 		}
@@ -78,14 +126,49 @@ func (s *SQLiteStore) migrate() error {
 	return nil
 }
 
-// CreateSession inserts a new session row.
+func (s *SQLiteStore) addColumnIfMissing(table, column, ddl string) error {
+	rows, err := s.db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if found {
+		return nil
+	}
+	_, err = s.db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + ddl)
+	return err
+}
+
+// CreateSession inserts a new session row. An existing row is left untouched
+// so a session that survives a tree TTL eviction can be reused.
 func (s *SQLiteStore) CreateSession(session *types.Session) error {
 	now := time.Now()
 	_, err := s.db.Exec(
-		`INSERT INTO sessions (id, provider, model, turn_count, cache_hits, cache_misses, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT OR IGNORE INTO sessions
+		 (id, provider, model, turn_count, cache_hits, cache_misses, cache_unknown,
+		  input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens,
+		  created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		session.ID, session.Provider, session.Model,
-		session.TurnCount, session.CacheHits, session.CacheMisses,
+		session.TurnCount, session.CacheHits, session.CacheMisses, session.CacheUnknown,
+		session.InputTokens, session.OutputTokens, session.CachedInputTokens, session.CacheCreationInputTokens,
 		now, now,
 	)
 	return err
@@ -94,13 +177,16 @@ func (s *SQLiteStore) CreateSession(session *types.Session) error {
 // GetSession retrieves a session by ID.
 func (s *SQLiteStore) GetSession(id string) (*types.Session, error) {
 	row := s.db.QueryRow(
-		`SELECT id, provider, model, turn_count, cache_hits, cache_misses, created_at, updated_at
+		`SELECT id, provider, model, turn_count, cache_hits, cache_misses, cache_unknown,
+		        input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens,
+		        created_at, updated_at
 		 FROM sessions WHERE id = ?`, id,
 	)
 	session := &types.Session{}
 	err := row.Scan(
 		&session.ID, &session.Provider, &session.Model,
-		&session.TurnCount, &session.CacheHits, &session.CacheMisses,
+		&session.TurnCount, &session.CacheHits, &session.CacheMisses, &session.CacheUnknown,
+		&session.InputTokens, &session.OutputTokens, &session.CachedInputTokens, &session.CacheCreationInputTokens,
 		&session.CreatedAt, &session.UpdatedAt,
 	)
 	if err != nil {
@@ -112,7 +198,9 @@ func (s *SQLiteStore) GetSession(id string) (*types.Session, error) {
 // ListSessions returns sessions ordered by updated_at descending with pagination.
 func (s *SQLiteStore) ListSessions(limit, offset int) ([]*types.Session, error) {
 	rows, err := s.db.Query(
-		`SELECT id, provider, model, turn_count, cache_hits, cache_misses, created_at, updated_at
+		`SELECT id, provider, model, turn_count, cache_hits, cache_misses, cache_unknown,
+		        input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens,
+		        created_at, updated_at
 		 FROM sessions ORDER BY updated_at DESC LIMIT ? OFFSET ?`,
 		limit, offset,
 	)
@@ -126,7 +214,8 @@ func (s *SQLiteStore) ListSessions(limit, offset int) ([]*types.Session, error) 
 		session := &types.Session{}
 		if err := rows.Scan(
 			&session.ID, &session.Provider, &session.Model,
-			&session.TurnCount, &session.CacheHits, &session.CacheMisses,
+			&session.TurnCount, &session.CacheHits, &session.CacheMisses, &session.CacheUnknown,
+			&session.InputTokens, &session.OutputTokens, &session.CachedInputTokens, &session.CacheCreationInputTokens,
 			&session.CreatedAt, &session.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -136,7 +225,9 @@ func (s *SQLiteStore) ListSessions(limit, offset int) ([]*types.Session, error) 
 	return sessions, rows.Err()
 }
 
-// AppendTurn inserts a new turn and increments the parent session's turn_count.
+// AppendTurn inserts a new turn and atomically updates the parent session's
+// counters. CacheHit == nil means usage was unavailable (for example a
+// streaming response without an include_usage chunk) and is counted as unknown.
 func (s *SQLiteStore) AppendTurn(turn *types.Turn) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -145,27 +236,56 @@ func (s *SQLiteStore) AppendTurn(turn *types.Turn) error {
 	defer tx.Rollback()
 
 	now := time.Now()
-	var inputTokens, outputTokens, cachedInputTokens sql.NullInt64
+	var inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens sql.NullInt64
 	if turn.TokenUsage != nil {
 		inputTokens = sql.NullInt64{Int64: int64(turn.TokenUsage.InputTokens), Valid: true}
 		outputTokens = sql.NullInt64{Int64: int64(turn.TokenUsage.OutputTokens), Valid: true}
 		cachedInputTokens = sql.NullInt64{Int64: int64(turn.TokenUsage.CachedInputTokens), Valid: true}
+		cacheCreationInputTokens = sql.NullInt64{Int64: int64(turn.TokenUsage.CacheCreationInputTokens), Valid: true}
 	}
 
 	_, err = tx.Exec(
 		`INSERT INTO turns (id, session_id, turn_number, timestamp, cache_hit, simulated_hit, diff_type,
-		                   input_tokens, output_tokens, cached_input_tokens)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                   input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		turn.ID, turn.SessionID, turn.TurnNumber, now, turn.CacheHit, turn.SimulatedHit,
-		turn.DiffType, inputTokens, outputTokens, cachedInputTokens,
+		turn.DiffType, inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens,
 	)
 	if err != nil {
 		return err
 	}
 
+	hitInc, missInc, unknownInc := 0, 0, 0
+	if turn.CacheHit != nil {
+		if *turn.CacheHit {
+			hitInc = 1
+		} else {
+			missInc = 1
+		}
+	} else {
+		unknownInc = 1
+	}
+	var in, out, cached, created int
+	if turn.TokenUsage != nil {
+		in = turn.TokenUsage.InputTokens
+		out = turn.TokenUsage.OutputTokens
+		cached = turn.TokenUsage.CachedInputTokens
+		created = turn.TokenUsage.CacheCreationInputTokens
+	}
+
 	_, err = tx.Exec(
-		`UPDATE sessions SET turn_count = turn_count + 1, updated_at = ? WHERE id = ?`,
-		now, turn.SessionID,
+		`UPDATE sessions SET
+		   turn_count = turn_count + 1,
+		   cache_hits = cache_hits + ?,
+		   cache_misses = cache_misses + ?,
+		   cache_unknown = cache_unknown + ?,
+		   input_tokens = input_tokens + ?,
+		   output_tokens = output_tokens + ?,
+		   cached_input_tokens = cached_input_tokens + ?,
+		   cache_creation_input_tokens = cache_creation_input_tokens + ?,
+		   updated_at = ?
+		 WHERE id = ?`,
+		hitInc, missInc, unknownInc, in, out, cached, created, now, turn.SessionID,
 	)
 	if err != nil {
 		return err
@@ -178,7 +298,7 @@ func (s *SQLiteStore) AppendTurn(turn *types.Turn) error {
 func (s *SQLiteStore) GetSessionTurns(sessionID string) ([]*types.Turn, error) {
 	rows, err := s.db.Query(
 		`SELECT id, session_id, turn_number, timestamp, cache_hit, simulated_hit, diff_type,
-		        input_tokens, output_tokens, cached_input_tokens
+		        input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens
 		 FROM turns WHERE session_id = ? ORDER BY turn_number ASC`, sessionID,
 	)
 	if err != nil {
@@ -190,22 +310,23 @@ func (s *SQLiteStore) GetSessionTurns(sessionID string) ([]*types.Turn, error) {
 	for rows.Next() {
 		t := &types.Turn{}
 		var cacheHit sql.NullBool
-		var inputTokens, outputTokens, cachedInputTokens sql.NullInt64
+		var inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens sql.NullInt64
 		if err := rows.Scan(
 			&t.ID, &t.SessionID, &t.TurnNumber, &t.Timestamp,
 			&cacheHit, &t.SimulatedHit, &t.DiffType,
-			&inputTokens, &outputTokens, &cachedInputTokens,
+			&inputTokens, &outputTokens, &cachedInputTokens, &cacheCreationInputTokens,
 		); err != nil {
 			return nil, err
 		}
 		if cacheHit.Valid {
 			t.CacheHit = &cacheHit.Bool
 		}
-		if inputTokens.Valid || outputTokens.Valid || cachedInputTokens.Valid {
+		if inputTokens.Valid || outputTokens.Valid || cachedInputTokens.Valid || cacheCreationInputTokens.Valid {
 			t.TokenUsage = &types.Usage{
-				InputTokens:       int(inputTokens.Int64),
-				OutputTokens:      int(outputTokens.Int64),
-				CachedInputTokens: int(cachedInputTokens.Int64),
+				InputTokens:              int(inputTokens.Int64),
+				OutputTokens:             int(outputTokens.Int64),
+				CachedInputTokens:        int(cachedInputTokens.Int64),
+				CacheCreationInputTokens: int(cacheCreationInputTokens.Int64),
 			}
 		}
 		turns = append(turns, t)
@@ -215,19 +336,19 @@ func (s *SQLiteStore) GetSessionTurns(sessionID string) ([]*types.Turn, error) {
 
 // UpdateTurnCacheHit updates the cache_hit flag and token usage for a turn.
 func (s *SQLiteStore) UpdateTurnCacheHit(turnID string, hit bool, tokenUsage *types.Usage) error {
-	inputTokens := sql.NullInt64{}
-	outputTokens := sql.NullInt64{}
-	cachedInputTokens := sql.NullInt64{}
+	var inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens sql.NullInt64
 	if tokenUsage != nil {
 		inputTokens = sql.NullInt64{Int64: int64(tokenUsage.InputTokens), Valid: true}
 		outputTokens = sql.NullInt64{Int64: int64(tokenUsage.OutputTokens), Valid: true}
 		cachedInputTokens = sql.NullInt64{Int64: int64(tokenUsage.CachedInputTokens), Valid: true}
+		cacheCreationInputTokens = sql.NullInt64{Int64: int64(tokenUsage.CacheCreationInputTokens), Valid: true}
 	}
 
 	_, err := s.db.Exec(
-		`UPDATE turns SET cache_hit = ?, input_tokens = ?, output_tokens = ?, cached_input_tokens = ?
+		`UPDATE turns SET cache_hit = ?, input_tokens = ?, output_tokens = ?,
+		   cached_input_tokens = ?, cache_creation_input_tokens = ?
 		 WHERE id = ?`,
-		hit, inputTokens, outputTokens, cachedInputTokens, turnID,
+		hit, inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens, turnID,
 	)
 	return err
 }
