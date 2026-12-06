@@ -19,8 +19,9 @@ type Request struct {
 
 // Message represents a single message in the conversation.
 type Message struct {
-	Role    string      // system | user | assistant | tool
-	Content interface{} // string | []ContentBlock
+	Role    string          // system | user | assistant | tool
+	Content interface{}     // string | []ContentBlock
+	Raw     json.RawMessage `json:"raw,omitempty"` // original message object; preserves tool_calls/tool_result
 }
 
 // Tool represents a tool/function definition in the request.

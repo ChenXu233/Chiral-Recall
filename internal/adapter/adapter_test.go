@@ -574,3 +574,61 @@ func TestEmptyMessages(t *testing.T) {
 		t.Errorf("System = %q, want empty", req.System)
 	}
 }
+
+func TestOpenAIToolCallRoundTrip(t *testing.T) {
+	raw := []byte(`{"model":"gpt-4","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\\\"q\\\":\\\"x\\\"}"}}]},{"role":"tool","tool_call_id":"call_1","content":"result"}]}`)
+	req, err := Decode("openai", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := Encode(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Messages []map[string]json.RawMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Messages) != 2 {
+		t.Fatalf("expected 2 messages, got %d: %s", len(decoded.Messages), encoded)
+	}
+	if _, ok := decoded.Messages[0]["tool_calls"]; !ok {
+		t.Fatalf("tool_calls lost: %s", encoded)
+	}
+	if _, ok := decoded.Messages[1]["tool_call_id"]; !ok {
+		t.Fatalf("tool_call_id lost: %s", encoded)
+	}
+}
+
+func TestAnthropicToolBlockRoundTrip(t *testing.T) {
+	raw := []byte(`{"model":"claude","max_tokens":10,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"lookup","input":{"q":"x"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"result"}]}]}`)
+	req, err := Decode("anthropic", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := Encode(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Messages []struct {
+			Content []map[string]json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Messages) != 2 || len(decoded.Messages[0].Content) != 1 {
+		t.Fatalf("tool blocks lost: %s", encoded)
+	}
+	if _, ok := decoded.Messages[0].Content[0]["tool_use"]; !ok {
+		// The block type is under "type"; verify it is tool_use.
+		var typeValue string
+		_ = json.Unmarshal(decoded.Messages[0].Content[0]["type"], &typeValue)
+		if typeValue != "tool_use" {
+			t.Fatalf("tool_use block lost: %s", encoded)
+		}
+	}
+}

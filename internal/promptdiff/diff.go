@@ -249,8 +249,8 @@ func isAppendOnly(prev, curr []types.Message) bool {
 }
 
 func dynamicMessageChange(a, b types.Message) bool {
-	oldText := promptview.ContentText(a.Content)
-	newText := promptview.ContentText(b.Content)
+	oldText := messageText(a)
+	newText := messageText(b)
 	if oldText == newText {
 		return false
 	}
@@ -266,8 +266,8 @@ func messageDivergence(index int, prev, curr []types.Message) *Divergence {
 	}
 	d := &Divergence{MessageIndex: intPtr(index), Path: fmt.Sprintf("messages[%d]", index)}
 	if index < len(prev) && index < len(curr) {
-		d.Old = truncate(promptview.ContentText(prev[index].Content))
-		d.New = truncate(promptview.ContentText(curr[index].Content))
+		d.Old = truncate(messageText(prev[index]))
+		d.New = truncate(messageText(curr[index]))
 		d.CharOffset = commonPrefixLen(d.Old, d.New)
 	}
 	return d
@@ -303,3 +303,10 @@ func truncate(s string) string {
 }
 
 func intPtr(n int) *int { return &n }
+
+func messageText(m types.Message) string {
+	if len(m.Raw) > 0 {
+		return string(promptview.CanonicalJSON(m.Raw))
+	}
+	return promptview.ContentText(m.Content)
+}

@@ -91,7 +91,7 @@ func decodeOpenaiMessages(raw []byte) ([]types.Message, string, error) {
 			return nil, "", err
 		}
 
-		msg := types.Message{Role: role}
+		msg := types.Message{Role: role, Raw: append(json.RawMessage(nil), rawMsg...)}
 		if rawContent, ok := f["content"]; ok {
 			// Try to decode as string first
 			var s string
@@ -200,29 +200,35 @@ func encodeOpenai(req *types.Request) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func encodeOpenaiMessages(req *types.Request) []map[string]interface{} {
-	var result []map[string]interface{}
+func encodeOpenaiMessages(req *types.Request) []interface{} {
+	result := make([]interface{}, 0, len(req.Messages)+1)
 
-	// If System is non-empty, prepend it as first message
-	if req.System != "" {
+	hasSystemMessage := false
+	for _, m := range req.Messages {
+		if m.Role == "system" {
+			hasSystemMessage = true
+			break
+		}
+	}
+	// Only synthesize a system message when the parsed messages do not already
+	// contain one. This preserves the original message object when possible.
+	if req.System != "" && !hasSystemMessage {
 		result = append(result, map[string]interface{}{
 			"role":    "system",
 			"content": req.System,
 		})
 	}
 
-	// Add non-system messages (to avoid duplicating the system message)
 	for _, m := range req.Messages {
-		if m.Role == "system" && req.System != "" {
-			continue // skip system message — already handled by the System field
+		if len(m.Raw) > 0 {
+			result = append(result, json.RawMessage(m.Raw))
+			continue
 		}
-		msg := map[string]interface{}{
+		result = append(result, map[string]interface{}{
 			"role":    m.Role,
 			"content": m.Content,
-		}
-		result = append(result, msg)
+		})
 	}
-
 	return result
 }
 

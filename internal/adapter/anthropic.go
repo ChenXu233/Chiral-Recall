@@ -92,7 +92,7 @@ func decodeAnthropicMessages(raw []byte) ([]types.Message, error) {
 			return nil, err
 		}
 
-		msg := types.Message{Role: role}
+		msg := types.Message{Role: role, Raw: append(json.RawMessage(nil), rawMsg...)}
 		if rawContent, ok := f["content"]; ok {
 			var s string
 			if err := json.Unmarshal(rawContent, &s); err == nil {
@@ -153,8 +153,12 @@ func encodeAnthropic(req *types.Request) ([]byte, error) {
 	}
 
 	// messages
-	msgs := make([]map[string]interface{}, 0, len(req.Messages))
+	msgs := make([]interface{}, 0, len(req.Messages))
 	for _, m := range req.Messages {
+		if len(m.Raw) > 0 {
+			msgs = append(msgs, json.RawMessage(m.Raw))
+			continue
+		}
 		msgs = append(msgs, map[string]interface{}{
 			"role":    m.Role,
 			"content": m.Content,

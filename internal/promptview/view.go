@@ -44,6 +44,7 @@ func FromRequest(req *types.Request) *View {
 type canonicalMessage struct {
 	Role    string      `json:"role"`
 	Content interface{} `json:"content"`
+	Raw     interface{} `json:"raw,omitempty"`
 }
 
 type canonicalTool struct {
@@ -75,10 +76,7 @@ func (v *View) Canonical() []byte {
 		CacheControl: canonicalValue(v.CacheControl),
 	}
 	for _, message := range v.Messages {
-		cv.Messages = append(cv.Messages, canonicalMessage{
-			Role:    message.Role,
-			Content: canonicalValue(message.Content),
-		})
+		cv.Messages = append(cv.Messages, canonicalMessageValue(message))
 	}
 	for _, tool := range v.Tools {
 		definition := canonicalValue(tool.Raw)
@@ -127,7 +125,11 @@ func (v *View) PromptText() []byte {
 		b.WriteString("message=")
 		b.WriteString(message.Role)
 		b.WriteByte('\n')
-		b.Write(contentText(message.Content))
+		if len(message.Raw) > 0 {
+			b.Write(canonicalJSON(message.Raw))
+		} else {
+			b.Write(contentText(message.Content))
+		}
 		b.WriteByte('\n')
 	}
 	return b.Bytes()
@@ -227,10 +229,18 @@ func ToolDefinitionsEqual(a, b types.Tool) bool {
 }
 
 func messagesEqual(a, b types.Message) bool {
-	if a.Role != b.Role {
-		return false
+	return reflect.DeepEqual(canonicalMessageValue(a), canonicalMessageValue(b))
+}
+
+func canonicalMessageValue(m types.Message) canonicalMessage {
+	cm := canonicalMessage{
+		Role:    m.Role,
+		Content: canonicalValue(m.Content),
 	}
-	return reflect.DeepEqual(canonicalValue(a.Content), canonicalValue(b.Content))
+	if len(m.Raw) > 0 {
+		cm.Raw = canonicalValue(m.Raw)
+	}
+	return cm
 }
 
 func canonicalValue(value interface{}) interface{} {
