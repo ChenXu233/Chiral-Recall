@@ -72,7 +72,6 @@ $:
         - docker
       env:
         GOPROXY: https://goproxy.cn,direct
-        GORELEASER_CURRENT_TAG: ${CNB_BRANCH}
       stages:
         - name: 前端构建
           image: node:20-alpine
@@ -89,7 +88,10 @@ $:
         # CNB 这边的发行版通过下面 git:release + attachments 创建。
         - name: GoReleaser 打包
           image: goreleaser/goreleaser:v2.20.5
-          script: goreleaser release --clean --skip=before --skip=publish
+          script: |
+            # CNB 的 checkout 可能没有 tag 信息，显式告诉 goreleaser 当前版本
+            export GORELEASER_CURRENT_TAG="${CNB_BRANCH}"
+            goreleaser release --clean --skip=before --skip=publish
 
         - name: 生成发行说明
           image: alpine:3.20
