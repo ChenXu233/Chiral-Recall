@@ -1,0 +1,207 @@
+package cacheunit
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"time"
+)
+
+// Kind is the provider-side reason a cache prefix unit exists.
+type Kind string
+
+const (
+	KindRequestEnd    Kind = "request_end"
+	KindOutputEnd     Kind = "output_end"
+	KindCommonPrefix  Kind = "common_prefix"
+	KindFixedInterval Kind = "fixed_interval"
+)
+
+// Confidence describes how the unit's token length was obtained.
+type Confidence string
+
+const (
+	Exact       Confidence = "exact"
+	Anchored    Confidence = "anchored"
+	Approximate Confidence = "approximate"
+)
+
+// Unit is a persisted cache prefix unit. Bytes is the canonical prompt prefix;
+// TokenLen is the provider-reported or estimated token length.
+type Unit struct {
+	UnitID     string     `json:"unit_id"`
+	SessionID  string     `json:"session_id,omitempty"`
+	Provider   string     `json:"provider"`
+	Model      string     `json:"model"`
+	Kind       Kind       `json:"kind"`
+	TokenLen   int        `json:"token_len"`
+	Bytes      []byte     `json:"-"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
+	Confidence Confidence `json:"confidence"`
+}
+
+// Prediction is the local estimate for one request.
+type Prediction struct {
+	HitTokens  int        `json:"hit_tokens"`
+	MissTokens int        `json:"miss_tokens"`
+	UnitID     string     `json:"unit_id,omitempty"`
+	Kind       Kind       `json:"kind,omitempty"`
+	Confidence Confidence `json:"confidence,omitempty"`
+}
+
+// Store persists cache units. SQLiteStore implements it.
+type Store interface {
+	SaveUnit(unit *Unit) error
+	ListUnits(provider, model string, now time.Time) ([]*Unit, error)
+}
+
+// Model is the local predictor for DeepSeek-style unit-based prefix caching.
+type Model struct {
+	store          Store
+	ttl            time.Duration
+	minCommonBytes int
+}
+
+// New creates a unit model. ttl <= 0 defaults to 6 hours.
+func New(store Store, ttl time.Duration) *Model {
+	if ttl <= 0 {
+		ttl = 6 * time.Hour
+	}
+	return &Model{store: store, ttl: ttl, minCommonBytes: 256}
+}
+
+// SetMinCommonBytes changes the minimum byte length for a common-prefix unit.
+func (m *Model) SetMinCommonBytes(n int) {
+	if n > 0 {
+		m.minCommonBytes = n
+	}
+}
+
+// Predict returns the longest active unit that is a prefix of prompt.
+func (m *Model) Predict(provider, model string, prompt []byte, promptTokens int, now time.Time) Prediction {
+	if m == nil || m.store == nil || len(prompt) == 0 {
+		return Prediction{}
+	}
+	units, err := m.store.ListUnits(provider, model, now)
+	if err != nil {
+		return Prediction{}
+	}
+	best := Prediction{}
+	for _, unit := range units {
+		if unit.TokenLen <= 0 || len(unit.Bytes) == 0 || len(unit.Bytes) > len(prompt) {
+			continue
+		}
+		if !bytes.HasPrefix(prompt, unit.Bytes) {
+			continue
+		}
+		if unit.TokenLen > best.HitTokens {
+			best.HitTokens = unit.TokenLen
+			best.UnitID = unit.UnitID
+			best.Kind = unit.Kind
+			best.Confidence = unit.Confidence
+		}
+	}
+	if promptTokens > 0 {
+		best.MissTokens = promptTokens - best.HitTokens
+		if best.MissTokens < 0 {
+			best.MissTokens = 0
+		}
+	}
+	return best
+}
+
+// ObserveRequest records the full prompt as a request-boundary unit. TokenLen
+// comes from the provider's prompt_tokens, so this unit is exact.
+func (m *Model) ObserveRequest(provider, model, sessionID string, prompt []byte, promptTokens int, now time.Time) (*Unit, error) {
+	if m == nil || m.store == nil || len(prompt) == 0 || promptTokens <= 0 {
+		return nil, nil
+	}
+	unit := &Unit{
+		UnitID:     makeUnitID(KindRequestEnd, provider, model, prompt),
+		SessionID:  sessionID,
+		Provider:   provider,
+		Model:      model,
+		Kind:       KindRequestEnd,
+		TokenLen:   promptTokens,
+		Bytes:      append([]byte(nil), prompt...),
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(m.ttl),
+		Confidence: Exact,
+	}
+	if err := m.store.SaveUnit(unit); err != nil {
+		return nil, err
+	}
+	return unit, nil
+}
+
+// ObserveCommonPrefix records a common prefix unit when two prompts share a
+// long prefix. This models provider-side common-prefix detection (the
+// A+B / A+C => A case).
+func (m *Model) ObserveCommonPrefix(provider, model, sessionID string, a, b []byte, aTokens, bTokens int, now time.Time) (*Unit, error) {
+	if m == nil || m.store == nil || len(a) == 0 || len(b) == 0 {
+		return nil, nil
+	}
+	common := commonPrefix(a, b)
+	if len(common) < m.minCommonBytes {
+		return nil, nil
+	}
+	tokens := estimateTokens(common, a, aTokens)
+	if tokens <= 0 {
+		tokens = estimateTokens(common, b, bTokens)
+	}
+	if tokens <= 0 {
+		return nil, nil
+	}
+	unit := &Unit{
+		UnitID:     makeUnitID(KindCommonPrefix, provider, model, common),
+		SessionID:  sessionID,
+		Provider:   provider,
+		Model:      model,
+		Kind:       KindCommonPrefix,
+		TokenLen:   tokens,
+		Bytes:      append([]byte(nil), common...),
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(m.ttl),
+		Confidence: Anchored,
+	}
+	if err := m.store.SaveUnit(unit); err != nil {
+		return nil, err
+	}
+	return unit, nil
+}
+
+func estimateTokens(common, source []byte, sourceTokens int) int {
+	if sourceTokens <= 0 || len(source) == 0 {
+		return 0
+	}
+	tokens := sourceTokens * len(common) / len(source)
+	if tokens <= 0 {
+		return 1
+	}
+	return tokens
+}
+
+func commonPrefix(a, b []byte) []byte {
+	max := len(a)
+	if len(b) < max {
+		max = len(b)
+	}
+	i := 0
+	for i < max && a[i] == b[i] {
+		i++
+	}
+	return a[:i]
+}
+
+func makeUnitID(kind Kind, provider, model string, bytes []byte) string {
+	h := sha256.New()
+	h.Write([]byte(string(kind)))
+	h.Write([]byte{0})
+	h.Write([]byte(provider))
+	h.Write([]byte{0})
+	h.Write([]byte(model))
+	h.Write([]byte{0})
+	h.Write(bytes)
+	return "unit_" + hex.EncodeToString(h.Sum(nil))[:24]
+}

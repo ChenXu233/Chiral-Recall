@@ -541,8 +541,9 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 | 流式转发 + DeepSeek / OpenAI / Anthropic usage 解析 | 已实现 |
 | session 命中统计落库、unknown 计数 | 已实现 |
 | append-only 会话归属 fast path | 已实现（临时） |
-| 请求前缀 DAG / 分支 / 并行 | 设计完成，未实现 |
-| 缓存单元模型（DeepSeek） | 设计完成，未实现 |
+| 请求前缀 DAG / 分支 | 已实现（基础版） |
+| 缓存单元模型（DeepSeek request_end / common_prefix） | 已实现；固定间隔 / 输出单元待补 |
+| predicted vs actual 校准 | 已记录每 turn 的预测与实际命中 token |
 | prompt-visible diff / 最早分歧 | 设计完成，未实现 |
 | 安全优化器（S0–S2） | 设计完成；旧实现默认关闭 |
 | 三层身份（session / prefix / client） | 设计完成，未实现 |
@@ -550,8 +551,8 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 
 路线：
 
-1. **兼容层**（本次）：OpenAI-compatible 路由 / 流式 / usage / passthrough / append-only / 统计。
-2. **算法层**：PromptView、请求 DAG、DeepSeek 单元模型、校准。
+1. **兼容层**：OpenAI-compatible 路由 / 流式 / usage / passthrough / append-only / 统计。
+2. **算法层**：PromptView、请求 DAG、DeepSeek 单元模型、校准（request_end / common_prefix 已落地）。
 3. **诊断层**：prompt_diff、最早分歧、cause ranking、API。
 4. **优化层**：S0–S2、预览、tool 配对校验。
 5. **UI**：重写 Dashboard，按“原因 → 证据 → 成本”组织。

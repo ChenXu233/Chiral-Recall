@@ -498,3 +498,88 @@ func TestRequestNodesPersisted(t *testing.T) {
 		t.Fatalf("node usage not updated: %+v", nodes[1])
 	}
 }
+
+func TestUnitPredictionAndCalibration(t *testing.T) {
+	var calls int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		cached := 0
+		prompt := 1000
+		if calls > 1 {
+			cached = 1000
+			prompt = 1200
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","usage":{"prompt_tokens":` + itoa(prompt) + `,"completion_tokens":10,"prompt_cache_hit_tokens":` + itoa(cached) + `,"prompt_cache_miss_tokens":` + itoa(prompt-cached) + `}}`))
+	}))
+	defer upstream.Close()
+
+	blobs := storage.NewBlobStore(t.TempDir())
+	store, err := storage.NewSQLiteStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := cache.New()
+	proxy := NewProxy(attrib.New(tree, blobs), tree, blobs, store, optimizer.New(), ProxyConfig{
+		UpstreamURL: upstream.URL,
+		TTL:         time.Hour,
+		UnitTTL:     time.Hour,
+	})
+	t.Cleanup(func() { _ = store.Close() })
+	t.Cleanup(proxy.WaitForBackfill)
+	server := httptest.NewServer(NewHandler(proxy, nil, nil))
+	defer server.Close()
+
+	system := strings.Repeat("system ", 40)
+	payload1 := `{"model":"deepseek-chat","messages":[{"role":"system","content":"` + system + `"},{"role":"user","content":"u1"}]}`
+	payload2 := `{"model":"deepseek-chat","messages":[{"role":"system","content":"` + system + `"},{"role":"user","content":"u1"},{"role":"assistant","content":"a1"},{"role":"user","content":"u2"}]}`
+
+	resp, body := postJSON(t, server.URL+"/v1/chat/completions", payload1, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("turn1 failed: %d %s", resp.StatusCode, body)
+	}
+	sessions, err := store.ListSessions(10, 0)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("expected 1 session, got %d (%v)", len(sessions), err)
+	}
+	waitForTurns(t, store, sessions[0].ID, 1)
+
+	resp, body = postJSON(t, server.URL+"/v1/chat/completions", payload2, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("turn2 failed: %d %s", resp.StatusCode, body)
+	}
+	turns := waitForTurns(t, store, sessions[0].ID, 2)
+
+	if turns[0].PredictedHitTokens != 0 {
+		t.Fatalf("turn1 prediction should be 0, got %d", turns[0].PredictedHitTokens)
+	}
+	if turns[1].PredictedHitTokens != 1000 {
+		t.Fatalf("turn2 prediction should be 1000, got %d", turns[1].PredictedHitTokens)
+	}
+	if turns[1].CacheHit == nil || !*turns[1].CacheHit {
+		t.Fatalf("turn2 should be an actual hit, got %v", turns[1].CacheHit)
+	}
+	if turns[1].TokenUsage == nil || turns[1].TokenUsage.CachedInputTokens != 1000 {
+		t.Fatalf("turn2 actual usage mismatch: %+v", turns[1].TokenUsage)
+	}
+
+	units, err := store.ListUnits("openai", "deepseek-chat", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(units) == 0 {
+		t.Fatal("expected cache units to be persisted")
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var digits []byte
+	for n > 0 {
+		digits = append([]byte{byte('0' + n%10)}, digits...)
+		n /= 10
+	}
+	return string(digits)
+}

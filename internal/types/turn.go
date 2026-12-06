@@ -23,14 +23,15 @@ type Session struct {
 
 // Turn represents a single request-response turn within a session.
 type Turn struct {
-	ID           string    `json:"id"`
-	SessionID    string    `json:"session_id"`
-	TurnNumber   int       `json:"turn_number"`
-	Timestamp    time.Time `json:"timestamp"`
-	CacheHit     *bool     `json:"cache_hit"` // nil until response backfilled
-	SimulatedHit bool      `json:"simulated_hit"`
-	DiffType     string    `json:"diff_type,omitempty"`
-	TokenUsage   *Usage    `json:"token_usage,omitempty"`
+	ID                 string    `json:"id"`
+	SessionID          string    `json:"session_id"`
+	TurnNumber         int       `json:"turn_number"`
+	Timestamp          time.Time `json:"timestamp"`
+	CacheHit           *bool     `json:"cache_hit"` // nil until response backfilled
+	SimulatedHit       bool      `json:"simulated_hit"`
+	PredictedHitTokens int       `json:"predicted_hit_tokens"`
+	DiffType           string    `json:"diff_type,omitempty"`
+	TokenUsage         *Usage    `json:"token_usage,omitempty"`
 }
 
 // Usage holds token consumption for a turn.

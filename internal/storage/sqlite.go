@@ -8,6 +8,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/ChenXu233/Chiral-Recall/internal/cacheunit"
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
@@ -85,6 +86,7 @@ func (s *SQLiteStore) migrate() error {
 		timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
 		cache_hit BOOLEAN,
 		simulated_hit BOOLEAN NOT NULL DEFAULT 0,
+		predicted_hit_tokens INTEGER DEFAULT 0,
 		diff_type TEXT,
 		input_tokens INTEGER,
 		output_tokens INTEGER,
@@ -103,7 +105,19 @@ func (s *SQLiteStore) migrate() error {
 		output_tokens INTEGER DEFAULT 0,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);`
-	for _, stmt := range []string{sessions, turns, requests} {
+	cacheUnits := `CREATE TABLE IF NOT EXISTS cache_units (
+		unit_id TEXT PRIMARY KEY,
+		session_id TEXT,
+		provider TEXT NOT NULL,
+		model TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		token_len INTEGER NOT NULL,
+		bytes BLOB NOT NULL,
+		created_at DATETIME,
+		expires_at DATETIME,
+		confidence TEXT
+	);`
+	for _, stmt := range []string{sessions, turns, requests, cacheUnits} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return err
 		}
@@ -126,12 +140,16 @@ func (s *SQLiteStore) migrate() error {
 	if err := s.addColumnIfMissing("turns", "cache_creation_input_tokens", "INTEGER"); err != nil {
 		return err
 	}
+	if err := s.addColumnIfMissing("turns", "predicted_hit_tokens", "INTEGER DEFAULT 0"); err != nil {
+		return err
+	}
 
 	for _, stmt := range []string{
 		`CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, turn_number);`,
 		`CREATE INDEX IF NOT EXISTS idx_requests_session ON requests(session_id, turn_number);`,
 		`CREATE INDEX IF NOT EXISTS idx_requests_parent ON requests(parent_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_cache_units_lookup ON cache_units(provider, model, expires_at);`,
 	} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return err
@@ -259,11 +277,12 @@ func (s *SQLiteStore) AppendTurn(turn *types.Turn) error {
 	}
 
 	_, err = tx.Exec(
-		`INSERT INTO turns (id, session_id, turn_number, timestamp, cache_hit, simulated_hit, diff_type,
-		                   input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO turns (id, session_id, turn_number, timestamp, cache_hit, simulated_hit,
+		                   predicted_hit_tokens, diff_type, input_tokens, output_tokens,
+		                   cached_input_tokens, cache_creation_input_tokens)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		turn.ID, turn.SessionID, turn.TurnNumber, now, turn.CacheHit, turn.SimulatedHit,
-		turn.DiffType, inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens,
+		turn.PredictedHitTokens, turn.DiffType, inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens,
 	)
 	if err != nil {
 		return err
@@ -311,8 +330,9 @@ func (s *SQLiteStore) AppendTurn(turn *types.Turn) error {
 // GetSessionTurns retrieves all turns for a session, ordered by turn_number.
 func (s *SQLiteStore) GetSessionTurns(sessionID string) ([]*types.Turn, error) {
 	rows, err := s.db.Query(
-		`SELECT id, session_id, turn_number, timestamp, cache_hit, simulated_hit, diff_type,
-		        input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens
+		`SELECT id, session_id, turn_number, timestamp, cache_hit, simulated_hit,
+		        predicted_hit_tokens, diff_type, input_tokens, output_tokens,
+		        cached_input_tokens, cache_creation_input_tokens
 		 FROM turns WHERE session_id = ? ORDER BY turn_number ASC`, sessionID,
 	)
 	if err != nil {
@@ -327,7 +347,7 @@ func (s *SQLiteStore) GetSessionTurns(sessionID string) ([]*types.Turn, error) {
 		var inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens sql.NullInt64
 		if err := rows.Scan(
 			&t.ID, &t.SessionID, &t.TurnNumber, &t.Timestamp,
-			&cacheHit, &t.SimulatedHit, &t.DiffType,
+			&cacheHit, &t.SimulatedHit, &t.PredictedHitTokens, &t.DiffType,
 			&inputTokens, &outputTokens, &cachedInputTokens, &cacheCreationInputTokens,
 		); err != nil {
 			return nil, err
@@ -436,4 +456,57 @@ func (s *SQLiteStore) ListSessionNodes(sessionID string) ([]*types.RequestNode, 
 		nodes = append(nodes, node)
 	}
 	return nodes, rows.Err()
+}
+
+// SaveUnit inserts or replaces a cache prefix unit.
+func (s *SQLiteStore) SaveUnit(unit *cacheunit.Unit) error {
+	created := unit.CreatedAt
+	if created.IsZero() {
+		created = time.Now()
+	}
+	expires := unit.ExpiresAt
+	if expires.IsZero() {
+		expires = created.Add(6 * time.Hour)
+	}
+	_, err := s.db.Exec(
+		`INSERT OR REPLACE INTO cache_units
+		 (unit_id, session_id, provider, model, kind, token_len, bytes,
+		  created_at, expires_at, confidence)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		unit.UnitID, unit.SessionID, unit.Provider, unit.Model, string(unit.Kind),
+		unit.TokenLen, unit.Bytes, created, expires, string(unit.Confidence),
+	)
+	return err
+}
+
+// ListUnits returns active units for a provider/model pair.
+func (s *SQLiteStore) ListUnits(provider, model string, now time.Time) ([]*cacheunit.Unit, error) {
+	rows, err := s.db.Query(
+		`SELECT unit_id, session_id, provider, model, kind, token_len, bytes,
+		        created_at, expires_at, confidence
+		 FROM cache_units
+		 WHERE provider = ? AND model = ? AND expires_at > ?
+		 ORDER BY token_len DESC`,
+		provider, model, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var units []*cacheunit.Unit
+	for rows.Next() {
+		unit := &cacheunit.Unit{}
+		var kind, confidence string
+		if err := rows.Scan(
+			&unit.UnitID, &unit.SessionID, &unit.Provider, &unit.Model, &kind,
+			&unit.TokenLen, &unit.Bytes, &unit.CreatedAt, &unit.ExpiresAt, &confidence,
+		); err != nil {
+			return nil, err
+		}
+		unit.Kind = cacheunit.Kind(kind)
+		unit.Confidence = cacheunit.Confidence(confidence)
+		units = append(units, unit)
+	}
+	return units, rows.Err()
 }

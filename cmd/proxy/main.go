@@ -65,6 +65,7 @@ func main() {
 		server.ProxyConfig{
 			UpstreamURL:     cfg.UpstreamURL,
 			TTL:             time.Duration(cfg.TTLSeconds) * time.Second,
+			UnitTTL:         time.Duration(cfg.UnitTTLSeconds) * time.Second,
 			EnableOptimizer: cfg.EnableOptimizer,
 		},
 	)
@@ -122,6 +123,7 @@ type Config struct {
 	Port            int
 	DataDir         string
 	TTLSeconds      int
+	UnitTTLSeconds  int
 	EnableOptimizer bool
 }
 
@@ -131,6 +133,7 @@ func loadConfig() Config {
 		Port:            getEnvInt("PORT", 9881),
 		DataDir:         getEnv("DATA_DIR", "/data"),
 		TTLSeconds:      getEnvInt("TTL_SECONDS", 300),
+		UnitTTLSeconds:  getEnvInt("UNIT_TTL_SECONDS", 21600),
 		EnableOptimizer: getEnvBool("ENABLE_OPTIMIZER", false),
 	}
 }

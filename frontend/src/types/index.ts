@@ -21,6 +21,7 @@ export interface Turn {
   timestamp: string;
   cache_hit: boolean | null;
   simulated_hit: boolean;
+  predicted_hit_tokens: number;
   diff_type: string;
   token_usage?: {
     input_tokens: number;

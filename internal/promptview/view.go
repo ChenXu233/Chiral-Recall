@@ -94,6 +94,65 @@ func (v *View) Canonical() []byte {
 	return data
 }
 
+// PromptText renders the prompt-visible content in cache order: provider/model,
+// system, tools, then messages. Unlike Canonical JSON, it is append-friendly:
+// if a later request only adds messages, the earlier request's text is a prefix.
+// This is the byte sequence used by the cache-unit model.
+func (v *View) PromptText() []byte {
+	var b bytes.Buffer
+	b.WriteString("provider=")
+	b.WriteString(v.Provider)
+	b.WriteByte('\n')
+	b.WriteString("model=")
+	b.WriteString(v.Model)
+	b.WriteByte('\n')
+	b.WriteString("system=")
+	b.WriteString(v.System)
+	b.WriteByte('\n')
+	for _, tool := range v.Tools {
+		b.WriteString("tool=")
+		b.WriteString(tool.Name)
+		b.WriteByte('\n')
+		if definition := canonicalJSON(tool.Raw); len(definition) > 0 {
+			b.Write(definition)
+		} else {
+			b.WriteString(tool.Name)
+		}
+		b.WriteByte('\n')
+	}
+	b.WriteString("tool_choice=")
+	b.Write(canonicalJSON(v.ToolChoice))
+	b.WriteByte('\n')
+	for _, message := range v.Messages {
+		b.WriteString("message=")
+		b.WriteString(message.Role)
+		b.WriteByte('\n')
+		b.Write(contentText(message.Content))
+		b.WriteByte('\n')
+	}
+	return b.Bytes()
+}
+
+func contentText(value interface{}) []byte {
+	switch v := value.(type) {
+	case nil:
+		return nil
+	case string:
+		return []byte(v)
+	default:
+		return canonicalJSON(value)
+	}
+}
+
+func canonicalJSON(value interface{}) []byte {
+	value = canonicalValue(value)
+	if value == nil {
+		return nil
+	}
+	data, _ := json.Marshal(value)
+	return data
+}
+
 // Hash returns the hex SHA-256 of the canonical prompt view.
 func (v *View) Hash() string {
 	sum := sha256.Sum256(v.Canonical())

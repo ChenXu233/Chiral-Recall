@@ -1,6 +1,7 @@
 package promptview
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/adapter"
@@ -62,5 +63,13 @@ func TestCommonPrefixLen(t *testing.T) {
 	b := FromRequest(decode(t, `{"model":"m","messages":[{"role":"user","content":"abcxyz"}]}`))
 	if a.CommonPrefixLen(b) <= 0 {
 		t.Fatal("expected a positive common prefix")
+	}
+}
+
+func TestPromptTextAppendPrefix(t *testing.T) {
+	prev := FromRequest(decode(t, `{"model":"m","messages":[{"role":"system","content":"sys"},{"role":"user","content":"u1"}]}`))
+	next := FromRequest(decode(t, `{"model":"m","messages":[{"role":"system","content":"sys"},{"role":"user","content":"u1"},{"role":"assistant","content":"a1"},{"role":"user","content":"u2"}]}`))
+	if !bytes.HasPrefix(next.PromptText(), prev.PromptText()) {
+		t.Fatal("append-only prompt text must keep the previous prompt as a prefix")
 	}
 }

@@ -37,6 +37,9 @@ const emit = defineEmits<{
         >
           SIM:{{ t.simulated_hit ? 'HIT' : 'MISS' }}
         </span>
+        <span v-if="t.predicted_hit_tokens" class="pred-badge">
+          P:{{ t.predicted_hit_tokens }}
+        </span>
       </div>
       <div class="turn-diff-type">{{ t.diff_type || '—' }}</div>
     </div>
@@ -140,6 +143,15 @@ function isOptimizable(diffType: string): boolean {
 .sim-miss {
   background: #da363333;
   color: #f85149;
+}
+
+.pred-badge {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: #d2992233;
+  color: #d29922;
 }
 
 .turn-diff-type {

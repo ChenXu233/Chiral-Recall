@@ -16,8 +16,10 @@ import (
 	"github.com/ChenXu233/Chiral-Recall/internal/adapter"
 	"github.com/ChenXu233/Chiral-Recall/internal/attrib"
 	"github.com/ChenXu233/Chiral-Recall/internal/cache"
+	"github.com/ChenXu233/Chiral-Recall/internal/cacheunit"
 	"github.com/ChenXu233/Chiral-Recall/internal/diff"
 	"github.com/ChenXu233/Chiral-Recall/internal/optimizer"
+	"github.com/ChenXu233/Chiral-Recall/internal/promptview"
 	"github.com/ChenXu233/Chiral-Recall/internal/storage"
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
 	"github.com/ChenXu233/Chiral-Recall/internal/usage"
@@ -34,6 +36,7 @@ type Proxy struct {
 	blobs      *storage.BlobStore
 	sqlite     *storage.SQLiteStore
 	optimizer  *optimizer.Optimizer
+	units      *cacheunit.Model
 	config     ProxyConfig
 	client     *http.Client
 	backfill   sync.WaitGroup
@@ -43,6 +46,7 @@ type Proxy struct {
 type ProxyConfig struct {
 	UpstreamURL     string
 	TTL             time.Duration
+	UnitTTL         time.Duration
 	EnableOptimizer bool
 }
 
@@ -61,6 +65,7 @@ func NewProxy(
 		blobs:      blobs,
 		sqlite:     sqlite,
 		optimizer:  optimizer,
+		units:      cacheunit.New(sqlite, config.UnitTTL),
 		config:     config,
 		client: &http.Client{
 			Transport: &http.Transport{
@@ -131,11 +136,19 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Simulated hit must be computed before attribution inserts this request
-	// into the radix tree; otherwise LCP trivially matches itself.
-	simKey := attrib.SerializeRequestCanonical(req)
-	_, simMatchLen := p.tree.LCP(simKey)
-	simulatedHit := simMatchLen >= attrib.DefaultThreshold
+	promptBytes := promptview.FromRequest(req).PromptText()
+	predictedHitTokens := 0
+	simulatedHit := false
+	if p.units != nil {
+		prediction := p.units.Predict(provider, req.Model, promptBytes, 0, time.Now())
+		predictedHitTokens = prediction.HitTokens
+		simulatedHit = prediction.HitTokens > 0
+	} else {
+		// Fallback for tests / legacy wiring: LCP prediction before insertion.
+		simKey := attrib.SerializeRequestCanonical(req)
+		_, simMatchLen := p.tree.LCP(simKey)
+		simulatedHit = simMatchLen >= attrib.DefaultThreshold
+	}
 
 	node, isNew, diffType, err := p.attributor.AttributeNode(req)
 	if err != nil {
@@ -217,7 +230,7 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	p.backfill.Add(1)
 	go func() {
 		defer p.backfill.Done()
-		p.backfillTurn(sessionID, turnNumber, requestID, provider, rawBodyOrNil(body), forwardBody, fullResponse, simulatedHit, diffType, streaming)
+		p.backfillTurn(sessionID, turnNumber, requestID, node.ParentID, provider, req.Model, rawBodyOrNil(body), forwardBody, fullResponse, promptBytes, simulatedHit, predictedHitTokens, diffType, streaming)
 	}()
 }
 
@@ -327,11 +340,29 @@ func (p *Proxy) upstreamURL(path, rawQuery string) (string, error) {
 	return base.String(), nil
 }
 
-func (p *Proxy) backfillTurn(sessionID string, turnNumber int, requestID string, provider string, rawBody, forwardBody, fullResponse []byte, simulatedHit bool, diffType string, streaming bool) {
+func (p *Proxy) backfillTurn(sessionID string, turnNumber int, requestID, parentID, provider, model string, rawBody, forwardBody, fullResponse, promptBytes []byte, simulatedHit bool, predictedHitTokens int, diffType string, streaming bool) {
 	res := usage.Parse(provider, fullResponse, streaming)
 	if res.Usage != nil && requestID != "" {
 		if err := p.sqlite.UpdateNodeUsage(requestID, res.Usage.InputTokens, res.Usage.CachedInputTokens, res.Usage.OutputTokens); err != nil {
 			log.Printf("update node usage %s: %v", requestID, err)
+		}
+	}
+	if p.units != nil && res.Usage != nil && res.Usage.InputTokens > 0 && len(promptBytes) > 0 {
+		now := time.Now()
+		if _, err := p.units.ObserveRequest(provider, model, sessionID, promptBytes, res.Usage.InputTokens, now); err != nil {
+			log.Printf("observe request unit %s: %v", requestID, err)
+		}
+		if parentID != "" {
+			if parent, err := p.sqlite.GetNode(parentID); err == nil {
+				if parentBlob, err := p.blobs.Load(sessionID, parent.TurnNumber, "raw"); err == nil {
+					if parentReq, err := adapter.Decode(provider, parentBlob); err == nil {
+						parentPrompt := promptview.FromRequest(parentReq).PromptText()
+						if _, err := p.units.ObserveCommonPrefix(provider, model, sessionID, parentPrompt, promptBytes, parent.PromptTokens, res.Usage.InputTokens, now); err != nil {
+							log.Printf("observe common prefix %s: %v", requestID, err)
+						}
+					}
+				}
+			}
 		}
 	}
 
@@ -356,14 +387,15 @@ func (p *Proxy) backfillTurn(sessionID string, turnNumber int, requestID string,
 	}
 
 	turn := &types.Turn{
-		ID:           fmt.Sprintf("%s_%d", sessionID, turnNumber),
-		SessionID:    sessionID,
-		TurnNumber:   turnNumber,
-		Timestamp:    time.Now(),
-		CacheHit:     res.CacheHit(),
-		SimulatedHit: simulatedHit,
-		DiffType:     dt,
-		TokenUsage:   res.Usage,
+		ID:                 fmt.Sprintf("%s_%d", sessionID, turnNumber),
+		SessionID:          sessionID,
+		TurnNumber:         turnNumber,
+		Timestamp:          time.Now(),
+		CacheHit:           res.CacheHit(),
+		SimulatedHit:       simulatedHit,
+		PredictedHitTokens: predictedHitTokens,
+		DiffType:           dt,
+		TokenUsage:         res.Usage,
 	}
 	if err := p.sqlite.AppendTurn(turn); err != nil {
 		log.Printf("append turn %s: %v", turn.ID, err)
