@@ -1,0 +1,124 @@
+name: CI（被动编译）
+
+# GitHub 是镜像仓库：代码由 CNB 主仓库的流水线推送过来。
+# 这里只做独立编译校验；打 tag 时额外产出 GitHub Release 安装包。
+# 主流水线见 https://cnb.cool/ChenXu233/Chiral-Recall 的 .cnb.yml
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: '1.25'
+  NODE_VERSION: '20'
+
+jobs:
+  # ============================================================
+  # 编译校验（push / PR）
+  # ============================================================
+  build:
+    name: 编译校验
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 构建前端
+        run: |
+          cd frontend
+          npm ci
+          npm run build
+
+      - name: 单元测试
+        run: go test -count=1 ./...
+
+      - name: 编译二进制
+        run: CGO_ENABLED=0 go build -trimpath -o bin/chiral-recall ./cmd/proxy
+
+  # ============================================================
+  # 被动发版（仅 tag；安装包与 CNB 发行版内容一致）
+  # ============================================================
+  release:
+    name: 发布 GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 构建前端
+        run: |
+          cd frontend
+          npm ci
+          npm run build
+
+      - name: 运行 GoReleaser
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: '~> v2'
+          args: release --clean --skip=before
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # 可选：保留 Docker Hub 发布（CNB 侧发布到 docker.cnb.cool）
+      - name: 设置 QEMU
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/setup-qemu-action@v3
+
+      - name: 设置 Buildx
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录 Docker Hub
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: 构建并推送 Docker Hub 镜像
+        if: env.DOCKERHUB_USERNAME != ''
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          IMAGE="${DOCKERHUB_USERNAME}/chiral-recall"
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION="${VERSION}" \
+            --build-arg COMMIT="${GITHUB_SHA}" \
+            --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -t "${IMAGE}:${VERSION}" \
+            -t "${IMAGE}:latest" \
+            --push .

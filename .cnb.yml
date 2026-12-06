@@ -1,0 +1,156 @@
+# ============================================================
+# Chiral-Recall · CNB 云原生构建（主 CI / 发版）
+# ------------------------------------------------------------
+# 主仓库（开发 + CI + 发版编译）：https://cnb.cool/ChenXu233/Chiral-Recall
+# 镜像仓库（被动同步 + 编译）：    https://github.com/ChenXu233/Chiral-Recall
+#
+# 分支策略：
+#   master  push  -> 前端构建 + 后端测试，然后同步到 GitHub
+#   其他分支 push  -> 前端构建 + 后端测试（只校验，不同步）
+#   v* tag  push  -> 测试 + GoReleaser 打包 + CNB Release + 发行附件
+#                    + Docker 镜像推送 + 同步到 GitHub（含 tag）
+#
+# 需要配置的密钥见 docs/ci.md；未配置 GITHUB_TOKEN 时，
+# 「同步到 GitHub」阶段会整段跳过，其余流水线照常运行。
+# ============================================================
+
+# ------------------------------------------------------------
+# 默认分支：日常开发流水线
+# ------------------------------------------------------------
+master:
+  push:
+    - name: master 构建
+      env:
+        GOPROXY: https://goproxy.cn,direct
+      stages:
+        - name: 前端构建
+          image: node:20-alpine
+          script:
+            - cd frontend
+            - npm ci
+            - npm run build
+
+        - name: 后端测试
+          image: golang:1.25-alpine
+          script: go test -count=1 ./...
+
+        - name: 同步到 GitHub
+          if: '[ -n "$GITHUB_TOKEN" ]'
+          image: tencentcom/git-sync
+          settings:
+            target_url: https://github.com/ChenXu233/Chiral-Recall.git
+            auth_type: https
+            username: ChenXu233
+            password: ${GITHUB_TOKEN}
+            branch: master
+            force: true
+
+# ------------------------------------------------------------
+# 兜底配置：其他分支 + 所有 tag
+# ------------------------------------------------------------
+$:
+  push:
+    - name: 分支检查
+      env:
+        GOPROXY: https://goproxy.cn,direct
+      stages:
+        - name: 前端构建
+          image: node:20-alpine
+          script:
+            - cd frontend
+            - npm ci
+            - npm run build
+
+        - name: 后端测试
+          image: golang:1.25-alpine
+          script: go test -count=1 ./...
+
+  tag_push:
+    - name: 发版
+      # Docker 相关操作需要 dind + docker cli
+      services:
+        - docker
+      env:
+        GOPROXY: https://goproxy.cn,direct
+        GORELEASER_CURRENT_TAG: ${CNB_BRANCH}
+      stages:
+        - name: 前端构建
+          image: node:20-alpine
+          script:
+            - cd frontend
+            - npm ci
+            - npm run build
+
+        - name: 后端测试
+          image: golang:1.25-alpine
+          script: go test -count=1 ./...
+
+        # 只打包，不发布：GitHub Release 由镜像仓库自己编译，
+        # CNB 这边的发行版通过下面 git:release + attachments 创建。
+        - name: GoReleaser 打包
+          image: goreleaser/goreleaser:v2.20.5
+          script: goreleaser release --clean --skip=before --skip=publish
+
+        - name: 生成发行说明
+          image: alpine:3.20
+          script: |
+            cat > RELEASE_NOTES.md <<EOF
+            ## Chiral-Recall ${CNB_BRANCH}
+
+            - 镜像：`docker pull ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${CNB_BRANCH}`
+            - 提交：${CNB_COMMIT}
+            - 流水线：${CNB_EVENT_URL}
+
+            ### 安装包
+
+            | 平台 | 架构 | 文件 |
+            |------|------|------|
+            | Linux | amd64 | chiral-recall-linux-amd64.tar.gz |
+            | Linux | arm64 | chiral-recall-linux-arm64.tar.gz |
+            | macOS | Intel | chiral-recall-darwin-amd64.tar.gz |
+            | macOS | Apple Silicon | chiral-recall-darwin-arm64.tar.gz |
+            | Windows | amd64 | chiral-recall-windows-amd64.zip |
+
+            ```bash
+            export UPSTREAM_URL=https://api.anthropic.com
+            ./chiral-recall
+            ```
+            EOF
+
+        - name: 创建 CNB Release
+          type: git:release
+          options:
+            descriptionFromFile: RELEASE_NOTES.md
+            latest: true
+
+        - name: 上传发行附件
+          image: cnbcool/attachments:latest
+          settings:
+            attachments:
+              - "./dist/*.tar.gz"
+              - "./dist/*.zip"
+              - "./dist/checksums.txt"
+
+        - name: 构建并推送 Docker 镜像
+          image: alpine:3.20
+          script: |
+            IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
+            docker buildx build \
+              --platform linux/amd64,linux/arm64 \
+              --build-arg VERSION="${CNB_BRANCH}" \
+              --build-arg COMMIT="${CNB_COMMIT}" \
+              --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              -t "${IMAGE}:${CNB_BRANCH}" \
+              -t "${IMAGE}:latest" \
+              --push .
+
+        - name: 同步到 GitHub
+          if: '[ -n "$GITHUB_TOKEN" ]'
+          image: tencentcom/git-sync
+          settings:
+            target_url: https://github.com/ChenXu233/Chiral-Recall.git
+            auth_type: https
+            username: ChenXu233
+            password: ${GITHUB_TOKEN}
+            push_tags: true
+            force: true

@@ -1,10 +1,11 @@
 version: 2
 
 project_name: chiral-recall
+
 before:
   hooks:
     - go mod tidy
-    - sh -c "cd frontend && npm ci && npm run build"
+
 builds:
   - id: chiral-recall
     main: ./cmd/proxy
@@ -40,21 +41,6 @@ archives:
       - docs/**
       - scripts/.env.example
 
-dockers_v2:
-  - id: docker
-    ids:
-      - chiral-recall
-    dockerfile: Dockerfile.goreleaser
-    images:
-      - "{{ .Env.DOCKER_IMAGE }}"
-    tags:
-      - "{{ .Version }}"
-      - "{{ .Major }}.{{ .Minor }}"
-      - latest
-    platforms:
-      - linux/amd64
-      - linux/arm64
-
 checksum:
   name_template: checksums.txt
 
@@ -63,8 +49,6 @@ release:
   mode: keep-existing
   header: |
     ## Chiral-Recall {{ .Version }}
-
-    Docker: `docker pull {{ .Env.DOCKER_IMAGE }}:{{ .Version }}`
 
     ### 安装包
 
@@ -81,3 +65,5 @@ release:
     export UPSTREAM_URL=https://api.anthropic.com
     ./chiral-recall
     ```
+
+    Docker 镜像：`docker pull docker.cnb.cool/chenxu233/chiral-recall:{{ .Version }}`

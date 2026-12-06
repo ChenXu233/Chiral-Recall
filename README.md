@@ -2,6 +2,11 @@
 
 > **让每一次缓存未命中都一目了然。**
 
+- **主仓库（开发 / CI / 发版编译）**：<https://cnb.cool/ChenXu233/Chiral-Recall>
+- **镜像仓库（被动同步 / 编译）**：<https://github.com/ChenXu233/Chiral-Recall>
+
+> 构建与发版流程见 [docs/ci.md](docs/ci.md)。
+
 Chiral-Recall 是一个开源的 HTTP 反向代理，专门诊断 LLM 提示词缓存"为什么没命中"。它在代理层实时拦截请求，本地模拟上游缓存匹配机制，精确到字节级别告诉你"这一次 Miss 是因为第 N 个字节从 X 变成了 Y"，同时不依赖任何外部标识。
 
 ---
@@ -61,6 +66,10 @@ LLM 提示词缓存的工作原理：从开头开始的连续 Token 序列与之
 ### Docker 部署
 
 ```bash
+# 直接拉 CNB 制品库里的镜像（推荐）
+docker pull docker.cnb.cool/chenxu233/chiral-recall:latest
+
+# 或从源码构建
 docker build -t chiral-recall:latest .
 docker run -d \
   -p 9881:9881 \
@@ -167,10 +176,19 @@ make dev
 
 技术栈：Go 1.25 + 标准库 `net/http` + SQLite + Vue 3 + Vite。
 
+### CI / 发版
+
+- **主场在 CNB**（[`.cnb.yml`](.cnb.yml)）：`master` push 跑构建 + 测试并同步到 GitHub；`v*` tag 跑 GoReleaser 打包、发布 CNB Release、推送 Docker 镜像（`docker.cnb.cool/chenxu233/chiral-recall`）。
+- **GitHub 被动编译**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：代码由 CNB 同步过去，GitHub 侧只做编译校验，tag 时额外产出 GitHub Release。
+- 发版：`git tag v0.2.0 && git push origin v0.2.0`。
+
+→ 细节见 [docs/ci.md](docs/ci.md)。
+
 ---
 
 ## 文档
 
+- [构建与发版 — 仓库分工、CNB 流水线、密钥配置](docs/ci.md)
 - [白皮书 — 完整设计原理、架构、对比](docs/whitepaper.md)
 - [OpenAPI Spec](docs/swagger.yaml)
 
