@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ChenXu233/Chiral-Recall/internal/cacherule"
 	"github.com/ChenXu233/Chiral-Recall/internal/reverse"
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
@@ -44,6 +46,67 @@ func (d *Dashboard) handleCacheRule(w http.ResponseWriter, r *http.Request) {
 		"effective":  describeRule(rule.WithInferred(inference.BlockUpperTokens, 0)),
 		"inferred":   inference,
 		"turns":      len(turns),
+	})
+}
+
+// handleDeploymentRule aggregates the reverse inference across recent sessions
+// that share a provider/model pair. One session rarely has enough hits to pin a
+// block size; the deployment does.
+func (d *Dashboard) handleDeploymentRule(w http.ResponseWriter, r *http.Request) {
+	provider := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+	model := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("model")))
+	limit := 20
+	if raw := r.URL.Query().Get("sessions"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 || parsed > 100 {
+			http.Error(w, "sessions must be 1..100", http.StatusBadRequest)
+			return
+		}
+		limit = parsed
+	}
+
+	sessions, err := d.sqlite.ListSessions(200, 0)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var parts []reverse.Inference
+	used := 0
+	for _, session := range sessions {
+		if used >= limit {
+			break
+		}
+		if provider != "" && !strings.EqualFold(session.Provider, provider) {
+			continue
+		}
+		if model != "" && session.Model != model {
+			continue
+		}
+		turns, err := d.sqlite.GetSessionTurns(session.ID)
+		if err != nil {
+			continue
+		}
+		inference, _ := sessionInference(d.sqlite, d.blobs, session, turns)
+		if inference.Samples == 0 {
+			continue
+		}
+		parts = append(parts, inference)
+		used++
+	}
+
+	merged := reverse.Merge(provider, model, parts)
+	rule, ok := cacherule.Lookup(provider, model)
+	if !ok {
+		rule = cacherule.Rule{Provider: provider, Family: cacherule.FamilyUnknown, Model: model}
+	}
+	writeJSONBody(w, map[string]interface{}{
+		"provider":         provider,
+		"model":            model,
+		"sessions_used":    used,
+		"sessions_scanned": len(sessions),
+		"rule":             describeRule(rule),
+		"effective":        describeRule(rule.WithInferred(merged.BlockUpperTokens, 0)),
+		"inferred":         merged,
 	})
 }
 

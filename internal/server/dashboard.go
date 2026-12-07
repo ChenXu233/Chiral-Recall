@@ -59,6 +59,8 @@ func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/sessions":
 		d.handleListSessions(w, r)
+	case r.URL.Path == "/api/cache-rule":
+		d.handleDeploymentRule(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/calibration"):
 		d.handleCalibration(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/causes"):

@@ -295,3 +295,111 @@ func joinInts(values []int) string {
 	}
 	return out
 }
+
+// Merge combines per-session inferences into one deployment-wide statement.
+// Bounds tighten, they never widen: a block size must divide every hit seen
+// anywhere, a retention lower bound is the largest gap any session survived,
+// and an upper bound is the smallest gap any session failed to survive.
+func Merge(provider, model string, parts []Inference) Inference {
+	merged := Inference{Provider: provider, Model: model, Confidence: "none"}
+	var blockIntersection []int
+	blockConstrained := false
+
+	for _, part := range parts {
+		if part.Samples > 0 {
+			merged.Samples += part.Samples
+		}
+		merged.HitSamples += part.HitSamples
+		if part.HitSamples > 0 {
+			if merged.MinCacheTokensUpper == 0 || (part.MinCacheTokensUpper > 0 && part.MinCacheTokensUpper < merged.MinCacheTokensUpper) {
+				merged.MinCacheTokensUpper = part.MinCacheTokensUpper
+			}
+			if part.TokensPerByte > merged.TokensPerByte {
+				merged.TokensPerByte = part.TokensPerByte
+			}
+		}
+		if part.MinCacheTokensLower > merged.MinCacheTokensLower {
+			merged.MinCacheTokensLower = part.MinCacheTokensLower
+		}
+		if part.TTLLower > merged.TTLLower {
+			merged.TTLLower = part.TTLLower
+		}
+		if part.TTLUpper > 0 && (merged.TTLUpper == 0 || part.TTLUpper < merged.TTLUpper) {
+			merged.TTLUpper = part.TTLUpper
+			merged.TTLReason = part.TTLReason
+		}
+		if part.HitSamples > 0 {
+			// A session with hits but no divisor constrains the block to
+			// nothing, and merging must not forget that.
+			blockIntersection = intersect(blockIntersection, part.BlockDivisors)
+			blockConstrained = true
+		}
+		if merged.Family == "" || merged.Family == cacherule.FamilyUnknown {
+			merged.Family = part.Family
+		}
+	}
+
+	merged.BlockDivisors = blockIntersection
+	if blockConstrained && len(blockIntersection) == 0 {
+		merged.Warnings = append(merged.Warnings,
+			"some observed hits share no known block size, so the deployment-wide block stays unknown")
+	}
+	if len(blockIntersection) > 0 {
+		merged.BlockUpperTokens = blockIntersection[0]
+		merged.BlockSource = cacherule.SourceInferred
+		merged.Evidence = append(merged.Evidence, fmt.Sprintf(
+			"every hit across %d sessions is a multiple of %s tokens",
+			len(parts), joinInts(blockIntersection)))
+	}
+	if merged.TTLLower > 0 {
+		merged.Evidence = append(merged.Evidence, fmt.Sprintf(
+			"the longest gap that still hit is %s", merged.TTLLower.Round(time.Second)))
+	}
+	if merged.TTLUpper > 0 {
+		merged.Evidence = append(merged.Evidence, fmt.Sprintf(
+			"the shortest gap that missed a stable prefix is %s", merged.TTLUpper.Round(time.Second)))
+	}
+	if merged.TTLLower > 0 && merged.TTLUpper > 0 && merged.TTLUpper <= merged.TTLLower {
+		merged.Warnings = append(merged.Warnings,
+			"the retention bounds contradict: prefixes are being dropped before the proven lower bound, so retention is not a fixed TTL")
+		merged.TTLUpper = 0
+	}
+	if merged.MinCacheTokensUpper > 0 && merged.MinCacheTokensLower >= merged.MinCacheTokensUpper {
+		merged.Warnings = append(merged.Warnings,
+			"the minimum-length bounds contradict: a longer prefix missed while a shorter one hit, so length is not the only gate")
+		merged.MinCacheTokensLower = 0
+	}
+
+	switch {
+	case merged.HitSamples == 0:
+		merged.Confidence = "none"
+		merged.Warnings = append(merged.Warnings,
+			"no cache hit recorded yet; run real traffic before trusting any of these numbers")
+	case merged.HitSamples < 3 || len(merged.BlockDivisors) != 1:
+		merged.Confidence = "low"
+	default:
+		merged.Confidence = "medium"
+		if merged.MinCacheTokensUpper > 0 && merged.TTLLower > 0 {
+			merged.Confidence = "high"
+		}
+	}
+	return merged
+}
+
+// intersect keeps the values present in both lists. An empty current list
+// means "nothing constrained yet", so it takes next verbatim.
+func intersect(current, next []int) []int {
+	if len(current) == 0 {
+		return append([]int(nil), next...)
+	}
+	var out []int
+	for _, candidate := range current {
+		for _, other := range next {
+			if candidate == other {
+				out = append(out, candidate)
+				break
+			}
+		}
+	}
+	return out
+}

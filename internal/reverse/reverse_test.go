@@ -102,3 +102,77 @@ func TestInferWithoutSamples(t *testing.T) {
 		t.Fatal("an empty sample must warn instead of returning confident zeros")
 	}
 }
+
+// TestMergeTightensBounds checks that merging never widens what a single
+// session proved: the block intersection shrinks, the retention window
+// narrows.
+func TestMergeTightensBounds(t *testing.T) {
+	merged := Merge("openai", "gpt-5.6", []Inference{
+		{Family: "breakpoint", Samples: 4, HitSamples: 2, BlockDivisors: []int{1024, 512, 256, 128}, BlockUpperTokens: 1024,
+			MinCacheTokensUpper: 1024, TTLLower: 10 * time.Minute, TokensPerByte: 0.25},
+		{Family: "breakpoint", Samples: 4, HitSamples: 2, BlockDivisors: []int{256, 128}, BlockUpperTokens: 256,
+			MinCacheTokensUpper: 2048, TTLUpper: 30 * time.Minute, TokensPerByte: 0.3},
+	})
+	if merged.Samples != 8 || merged.HitSamples != 4 {
+		t.Fatalf("samples must add up, got %d/%d", merged.Samples, merged.HitSamples)
+	}
+	if len(merged.BlockDivisors) != 2 || merged.BlockUpperTokens != 256 {
+		t.Fatalf("block must narrow to the shared divisors, got %+v", merged.BlockDivisors)
+	}
+	if merged.MinCacheTokensUpper != 1024 {
+		t.Fatalf("the smallest hit across sessions wins, got %d", merged.MinCacheTokensUpper)
+	}
+	if merged.TTLLower != 10*time.Minute || merged.TTLUpper != 30*time.Minute {
+		t.Fatalf("retention window must be the narrowest proven one, got %s..%s", merged.TTLLower, merged.TTLUpper)
+	}
+	// Two divisors survive the intersection, so the block is still ambiguous:
+	// a proven retention window does not make an unpinned block trustworthy.
+	if merged.Confidence != "low" {
+		t.Fatalf("an ambiguous block must stay low confidence, got %q", merged.Confidence)
+	}
+
+	pinned := Merge("openai", "gpt-5.6", []Inference{
+		{Family: "breakpoint", Samples: 4, HitSamples: 2, BlockDivisors: []int{1024, 128}, BlockUpperTokens: 1024,
+			MinCacheTokensUpper: 1024, TTLLower: 10 * time.Minute},
+		{Family: "breakpoint", Samples: 4, HitSamples: 2, BlockDivisors: []int{128}, BlockUpperTokens: 128,
+			MinCacheTokensUpper: 2048, TTLLower: 10 * time.Minute},
+	})
+	if len(pinned.BlockDivisors) != 1 || pinned.BlockUpperTokens != 128 {
+		t.Fatalf("the intersection should pin the block to 128, got %+v", pinned.BlockDivisors)
+	}
+	if pinned.Confidence != "high" {
+		t.Fatalf("a pinned block plus a proven window is high confidence, got %q", pinned.Confidence)
+	}
+}
+
+// TestMergeKeepsUnknownBlock checks that one session with un-divisible hits
+// removes the block entirely instead of letting the other session's candidate
+// stand in for it.
+func TestMergeKeepsUnknownBlock(t *testing.T) {
+	merged := Merge("openai", "m", []Inference{
+		{HitSamples: 1, BlockDivisors: []int{1024, 512}, BlockUpperTokens: 1024},
+		{HitSamples: 1, BlockDivisors: nil},
+	})
+	if merged.BlockUpperTokens != 0 || len(merged.BlockDivisors) != 0 {
+		t.Fatalf("expected no deployment-wide block, got %+v", merged.BlockDivisors)
+	}
+	found := false
+	for _, warning := range merged.Warnings {
+		if warning != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("dropping the block must be explained")
+	}
+}
+
+func TestMergeWithoutHits(t *testing.T) {
+	merged := Merge("openai", "m", []Inference{{Samples: 3}})
+	if merged.Confidence != "none" {
+		t.Fatalf("expected none, got %q", merged.Confidence)
+	}
+	if len(merged.Warnings) == 0 {
+		t.Fatal("no hits must warn, not return confident zeros")
+	}
+}
