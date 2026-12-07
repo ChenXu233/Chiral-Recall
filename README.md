@@ -77,6 +77,21 @@ LLM 提供商通常只复用从 prompt 开头开始的连续 token 前缀：
 
 ## 快速开始
 
+### 预编译包
+
+每个 tag 会在 [Releases](https://cnb.cool/ChenXu233/Chiral-Recall/-/releases) 发布安装包：
+
+| 平台 | 架构 | 文件 |
+|------|------|------|
+| Linux | amd64 / arm64 / armv7 | `chiral-recall-linux-{amd64,arm64,armv7}.tar.gz` |
+| macOS | Intel / Apple Silicon | `chiral-recall-darwin-{amd64,arm64}.tar.gz` |
+| Windows | amd64 / arm64 | `chiral-recall-windows-{amd64,arm64}.zip` |
+
+```bash
+tar xzf chiral-recall-linux-amd64.tar.gz
+UPSTREAM_URL=https://api.deepseek.com ./chiral-recall-linux-amd64/chiral-recall
+```
+
 ### Docker
 
 ```bash
