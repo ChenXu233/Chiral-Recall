@@ -65,6 +65,7 @@ LLM 提供商通常只复用从 prompt 开头开始的连续 token 前缀：
 | 预测命中 vs actual 校准 | ✅ 每 turn 记录预测单元，聚合 observed / MAE / bias / 分单元类型 / block 对齐 |
 | prompt-visible diff / 最早分歧 | ✅ API + Dashboard `Prompt` Tab |
 | 成因分类与排名 | ✅ turn 级 `cache_reason`（hit / partial / provider_side / prompt diff）+ `/api/sessions/{id}/causes` |
+| 上游身份传播 | ✅ OpenAI `prompt_cache_key`（缺省填充）、xAI `x-grok-conv-id`、Anthropic `diagnostics.previous_message_id`；DeepSeek 不注入 |
 | 安全优化器（S0–S2） | ✅ 已实现；默认 off，S2 会改变语义 |
 | Dashboard 重写 | ⏳ 未开始 |
 
@@ -140,6 +141,7 @@ client = Anthropic(base_url="http://localhost:9881")
 | `TTL_SECONDS` | `300` | **本地 radix tree** 的 TTL；不是 DeepSeek 的缓存 TTL |
 | `UNIT_TTL_SECONDS` | `21600` | 本地缓存单元模型的 TTL（DeepSeek best-effort，默认 6 小时） |
 | `UNIT_INTERVAL_TOKENS` | `0` | 启用 `fixed_interval` 单元的 token 步长；provider 未公开 block size，默认关闭，先看校准里的 `suggested_block` |
+| `UPSTREAM_PROVIDER` | （自动） | `auto` / `deepseek` / `openai` / `xai` / `anthropic`；决定上游身份传播方式，URL 是网关时显式指定 |
 | `OPTIMIZER_MODE` | `off` | `off` / `s0` / `s1` / `s2`；S2 会保留 baseline 前缀并追加尾部，改变语义 |
 | `ENABLE_OPTIMIZER` | `false` | 已废弃；true 映射到 `OPTIMIZER_MODE=s2` |
 
@@ -153,7 +155,7 @@ client = Anthropic(base_url="http://localhost:9881")
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `POST` | `/v1/chat/completions` | OpenAI-compatible 诊断入口 |
+| `POST` | `/v1/chat/completions` | OpenAI-compatible 诊断入口；响应带 `X-Chiral-Session-Id` |
 | `POST` | `/v1/messages` | Anthropic 诊断入口 |
 | `GET` | `/api/sessions` | 会话列表（当前最多 50 条） |
 | `GET` | `/api/sessions/{id}` | 会话 + turns |

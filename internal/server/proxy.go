@@ -19,6 +19,7 @@ import (
 	"github.com/ChenXu233/Chiral-Recall/internal/cacheunit"
 	"github.com/ChenXu233/Chiral-Recall/internal/cause"
 	"github.com/ChenXu233/Chiral-Recall/internal/diff"
+	"github.com/ChenXu233/Chiral-Recall/internal/identity"
 	"github.com/ChenXu233/Chiral-Recall/internal/optimizer"
 	"github.com/ChenXu233/Chiral-Recall/internal/promptdiff"
 	"github.com/ChenXu233/Chiral-Recall/internal/promptview"
@@ -33,25 +34,27 @@ const maxDiagnosticBody = 64 << 20 // 64 MiB
 // attributes them to sessions, optionally optimizes them, forwards to the upstream
 // provider, and captures cache diagnostics.
 type Proxy struct {
-	attributor *attrib.Attributor
-	tree       *cache.RadixTree
-	blobs      *storage.BlobStore
-	sqlite     *storage.SQLiteStore
-	optimizer  *optimizer.Optimizer
-	units      *cacheunit.Model
-	config     ProxyConfig
-	client     *http.Client
-	backfill   sync.WaitGroup
+	attributor       *attrib.Attributor
+	tree             *cache.RadixTree
+	blobs            *storage.BlobStore
+	sqlite           *storage.SQLiteStore
+	optimizer        *optimizer.Optimizer
+	units            *cacheunit.Model
+	identityProvider identity.Provider
+	config           ProxyConfig
+	client           *http.Client
+	backfill         sync.WaitGroup
 }
 
 // ProxyConfig holds the configuration for the proxy.
 type ProxyConfig struct {
-	UpstreamURL     string
-	TTL             time.Duration
-	UnitTTL         time.Duration
-	UnitInterval    int // fixed-interval unit step in tokens; 0 disables
-	OptimizerMode   optimizer.Mode
-	EnableOptimizer bool // legacy flag: true maps to S2 when OptimizerMode is empty
+	UpstreamURL      string
+	TTL              time.Duration
+	UnitTTL          time.Duration
+	UnitInterval     int    // fixed-interval unit step in tokens; 0 disables
+	UpstreamProvider string // auto|deepseek|openai|xai|anthropic; empty = detect from URL
+	OptimizerMode    optimizer.Mode
+	EnableOptimizer  bool // legacy flag: true maps to S2 when OptimizerMode is empty
 }
 
 // NewProxy creates a fully initialized Proxy with the given dependencies.
@@ -83,6 +86,11 @@ func NewProxy(
 		},
 	}
 	proxy.units.SetInterval(config.UnitInterval)
+	provider := identity.ParseProvider(config.UpstreamProvider)
+	if provider == identity.ProviderUnknown {
+		provider = identity.DetectProvider(config.UpstreamURL)
+	}
+	proxy.identityProvider = provider
 	if attributor != nil && sqlite != nil {
 		attributor.SetNodeStore(sqlite)
 		attributor.SetNextTurn(func(sessionID string, proposed int) int {
@@ -172,6 +180,9 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID, turnNumber, requestID := node.SessionID, node.TurnNumber, node.RequestID
+	// The local session id is a content hash, so it is safe to echo to the
+	// client and to use as the upstream routing key.
+	w.Header().Set("X-Chiral-Session-Id", sessionID)
 
 	if isNew {
 		session := &types.Session{
@@ -230,7 +241,9 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	resp, err := p.forwardUpstream(r.Context(), r.URL.Path, r.URL.RawQuery, forwardBody, r.Header)
+	sentBody, sentHeaders, injection := p.applyIdentity(sessionID, node, forwardBody, r.Header)
+
+	resp, err := p.forwardUpstream(r.Context(), r.URL.Path, r.URL.RawQuery, sentBody, sentHeaders)
 	if err != nil {
 		writeProxyError(w, http.StatusBadGateway, "upstream error: "+err.Error())
 		return
@@ -261,6 +274,8 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		model:             req.Model,
 		rawBody:           rawBodyOrNil(body),
 		forwardBody:       forwardBody,
+		sentBody:          sentBody,
+		identityInjection: injection,
 		response:          fullResponse,
 		prompt:            promptBytes,
 		view:              view,
@@ -295,6 +310,12 @@ func (p *Proxy) optimizerMode() optimizer.Mode {
 		return optimizer.ModeS2
 	}
 	return optimizer.ModeOff
+}
+
+// IdentityProvider reports the active upstream identity mechanism, for startup
+// logging and the dashboard.
+func (p *Proxy) IdentityProvider() string {
+	return string(p.identityProvider)
 }
 
 // ServeHTTP makes Proxy usable as the catch-all handler.
@@ -333,6 +354,26 @@ func (p *Proxy) HandlePassthrough(w http.ResponseWriter, r *http.Request) {
 	copyResponseHeaders(w.Header(), resp.Header, resp.Uncompressed)
 	w.WriteHeader(resp.StatusCode)
 	CopyStream(w, resp.Body)
+}
+
+// applyIdentity propagates the local session identity upstream when the
+// provider has a real mechanism. Anthropic also receives the previous
+// assistant message id, but only when this request continues the same branch:
+// a regeneration must not claim to extend the reply it replaced.
+func (p *Proxy) applyIdentity(sessionID string, node *types.RequestNode, body []byte, headers http.Header) ([]byte, http.Header, identity.Injection) {
+	if p.identityProvider == identity.ProviderUnknown || p.identityProvider == identity.ProviderDeepSeek {
+		return body, headers, identity.InjectionNone
+	}
+	previousMessageID := ""
+	if p.identityProvider == identity.ProviderAnthropic && node != nil && node.ParentID != "" && p.sqlite != nil {
+		parent, err := p.sqlite.GetNode(node.ParentID)
+		if err == nil && parent.BranchID == node.BranchID {
+			if parentTurn, err := p.sqlite.GetTurn(fmt.Sprintf("%s_%d", sessionID, parent.TurnNumber)); err == nil {
+				previousMessageID = parentTurn.ResponseID
+			}
+		}
+	}
+	return identity.Apply(p.identityProvider, sessionID, body, headers, previousMessageID)
 }
 
 // forwardBuffered re-sends an already-buffered request body through the
@@ -408,6 +449,7 @@ type turnBackfill struct {
 	model             string
 	rawBody           []byte
 	forwardBody       []byte
+	sentBody          []byte
 	response          []byte
 	prompt            []byte
 	view              *promptview.View
@@ -420,6 +462,7 @@ type turnBackfill struct {
 	diffType          string
 	streaming         bool
 	simulatedHit      bool
+	identityInjection identity.Injection
 }
 
 func (p *Proxy) backfillTurn(in turnBackfill) {
@@ -440,6 +483,11 @@ func (p *Proxy) backfillTurn(in turnBackfill) {
 	if !bytes.Equal(in.rawBody, in.forwardBody) {
 		if _, err := p.blobs.Save(in.sessionID, in.turnNumber, "optimized", in.forwardBody); err != nil {
 			log.Printf("save optimized blob %s/%d: %v", in.sessionID, in.turnNumber, err)
+		}
+	}
+	if len(in.sentBody) > 0 && !bytes.Equal(in.sentBody, in.forwardBody) {
+		if _, err := p.blobs.Save(in.sessionID, in.turnNumber, "upstream", in.sentBody); err != nil {
+			log.Printf("save upstream blob %s/%d: %v", in.sessionID, in.turnNumber, err)
 		}
 	}
 
@@ -491,6 +539,8 @@ func (p *Proxy) backfillTurn(in turnBackfill) {
 		PromptDiffKind:          promptKind,
 		CacheReason:             string(reason),
 		ProviderCacheMissReason: res.CacheMissReason,
+		IdentityInjection:       string(in.identityInjection),
+		ResponseID:              res.MessageID,
 		TokenUsage:              res.Usage,
 	}
 	if err := p.sqlite.AppendTurn(turn); err != nil {

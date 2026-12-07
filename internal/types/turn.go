@@ -41,7 +41,11 @@ type Turn struct {
 	CacheReason string `json:"cache_reason,omitempty"`
 	// ProviderCacheMissReason is the upstream's own diagnostics text, when present.
 	ProviderCacheMissReason string `json:"provider_cache_miss_reason,omitempty"`
-	TokenUsage              *Usage `json:"token_usage,omitempty"`
+	// IdentityInjection records which provider identity mechanism was filled.
+	IdentityInjection string `json:"identity_injection,omitempty"`
+	// ResponseID is the upstream message/response ID (msg_..., chatcmpl-...).
+	ResponseID string `json:"response_id,omitempty"`
+	TokenUsage *Usage `json:"token_usage,omitempty"`
 }
 
 // Usage holds token consumption for a turn.

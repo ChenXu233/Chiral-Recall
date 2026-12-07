@@ -63,13 +63,16 @@ func main() {
 		sqliteStore,
 		opt,
 		server.ProxyConfig{
-			UpstreamURL:   cfg.UpstreamURL,
-			TTL:           time.Duration(cfg.TTLSeconds) * time.Second,
-			UnitTTL:       time.Duration(cfg.UnitTTLSeconds) * time.Second,
-			UnitInterval:  cfg.UnitIntervalTokens,
-			OptimizerMode: cfg.OptimizerMode,
+			UpstreamURL:      cfg.UpstreamURL,
+			UpstreamProvider: cfg.UpstreamProvider,
+			TTL:              time.Duration(cfg.TTLSeconds) * time.Second,
+			UnitTTL:          time.Duration(cfg.UnitTTLSeconds) * time.Second,
+			UnitInterval:     cfg.UnitIntervalTokens,
+			OptimizerMode:    cfg.OptimizerMode,
 		},
 	)
+
+	log.Printf("upstream identity mechanism: %s", proxy.IdentityProvider())
 
 	// Initialize dashboard.
 	dashboard := server.NewDashboard(sqliteStore, blobStore)
@@ -120,11 +123,14 @@ func main() {
 
 // Config holds the application configuration loaded from environment variables.
 type Config struct {
-	UpstreamURL    string
-	Port           int
-	DataDir        string
-	TTLSeconds     int
-	UnitTTLSeconds int
+	UpstreamURL string
+	// UpstreamProvider overrides identity-mechanism detection (for example when
+	// UPSTREAM_URL points at a gateway in front of OpenAI). Empty = auto.
+	UpstreamProvider string
+	Port             int
+	DataDir          string
+	TTLSeconds       int
+	UnitTTLSeconds   int
 	// UnitIntervalTokens enables fixed-interval cache units. DeepSeek does not
 	// publish its block size, so this stays off until calibration suggests one.
 	UnitIntervalTokens int
@@ -134,6 +140,7 @@ type Config struct {
 func loadConfig() Config {
 	return Config{
 		UpstreamURL:        getEnv("UPSTREAM_URL", ""),
+		UpstreamProvider:   getEnv("UPSTREAM_PROVIDER", ""),
 		Port:               getEnvInt("PORT", 9881),
 		DataDir:            getEnv("DATA_DIR", "/data"),
 		TTLSeconds:         getEnvInt("TTL_SECONDS", 300),

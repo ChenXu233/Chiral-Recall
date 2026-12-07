@@ -217,6 +217,16 @@ n-gram 相似度仍然有用，但只用于：
 | Anthropic | `metadata.user_id` | 滥用追踪，不是缓存键 | 仅缺省时填；不要承诺提升命中 |
 | 任意 | `X-Chiral-Session-Id` | 可观测 / 客户端复用 | 响应头返回；请求头可回传 |
 
+实现状态：
+
+- 上游身份族由 `UPSTREAM_PROVIDER`（`auto|deepseek|openai|xai|anthropic`）或 `UPSTREAM_URL` host 自动判定；无法识别时**不注入**，避免严格网关拒绝未知字段。
+- OpenAI-compatible：仅在 body 缺失 `prompt_cache_key` 时填入本地 session id（内容哈希），客户端已有值一律保留。
+- xAI：仅在既无 `x-grok-conv-id` 头也无 `prompt_cache_key` 时填头。
+- Anthropic：仅当 DAG parent 与本请求**同分支**且父 turn 已保存 response id 时，填 `diagnostics.previous_message_id`；regenerate 不跨分支注入。
+- DeepSeek：不注入任何身份字段。
+- 所有诊断响应返回 `X-Chiral-Session-Id`；turn 落库 `identity_injection` 与 `response_id`，便于核对“注入是否真的发生”。
+- 仍待补：客户端 ID 的 alias / 质量标记（`absent|valid|unstable|fake|conflict`）。
+
 规则：
 
 - 只发送 **HMAC(salt, session_id)** 的短形式，不发送原始客户端 ID；客户端 ID 只作为 alias / 质量标记。
@@ -558,7 +568,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 | prompt-visible diff / 最早分歧 | 已实现 API（`/api/turns/{id}/prompt-diff`）+ Dashboard `Prompt` Tab |
 | 成因分类与排名 | 已实现：turn 级 `cache_reason` + provider diagnostics；`/api/sessions/{id}/causes` 聚合 wasted tokens |
 | 安全优化器（S0–S2） | 已实现；默认 off，S2 显式开启且会改变语义 |
-| 三层身份（session / prefix / client） | 设计完成，未实现 |
+| 三层身份（session / prefix / client） | 上游传播已实现（OpenAI `prompt_cache_key` / xAI header / Anthropic `previous_message_id`）；client id 质量标记未实现 |
 | Dashboard 重写 | 未开始 |
 
 路线：
