@@ -19,6 +19,29 @@ function kindLabel(kind: string): string {
   return kind.replace(/_/g, ' ');
 }
 
+/**
+ * 后端把 plan 级的 recoverable 封顶在本轮浪费上，单个动作的估算却是原始的。
+ * 直接显示原值会出现「浪费 40 tok、可回收 40 tok、这个动作 +51 tok」这种自相矛盾，
+ * 所以展示时同样封顶，并在 tooltip 里说清楚原值是多少。
+ */
+function actionGain(action: RepairAction): number {
+  const wasted = props.plan?.plan.wasted_tokens ?? 0;
+  return wasted > 0 ? Math.min(action.expected_recovered_tokens, wasted) : action.expected_recovered_tokens;
+}
+
+function actionGainTitle(action: RepairAction): string {
+  const capped = actionGain(action);
+  if (capped === action.expected_recovered_tokens) return '该动作估算可回收的 token 数';
+  return `该动作估算 ${action.expected_recovered_tokens} tok，已按本轮浪费封顶为 ${capped} tok`;
+}
+
+/** 没有稳定边界时不能说成 0 token：那是「量不出来」，不是「一个都没有」。 */
+const stableLabel = computed(() => {
+  const tokens = props.plan?.plan.stable_boundary_tokens;
+  if (tokens === undefined || tokens === null) return '未测出';
+  return formatTokens(tokens);
+});
+
 function actionKey(action: RepairAction, index: number): string {
   return `${action.kind}-${index}`;
 }
@@ -40,7 +63,9 @@ function actionKey(action: RepairAction, index: number): string {
         </div>
         <div class="cr-kpi">
           <span class="cr-kpi__label">稳定前缀</span>
-          <span class="cr-kpi__value">{{ formatTokens(plan.plan.stable_boundary_tokens) }}</span>
+          <span class="cr-kpi__value" :class="{ 'repair__unknown': stableLabel === '未测出' }">
+            {{ stableLabel }}
+          </span>
           <span class="cr-kpi__sub">
             <template v-if="plan.plan.stable_message_index >= 0">
               到 messages[{{ plan.plan.stable_message_index }}] 为止
@@ -71,7 +96,8 @@ function actionKey(action: RepairAction, index: number): string {
               <span
                 v-if="action.expected_recovered_tokens > 0"
                 class="action__gain cr-num"
-              >+{{ formatTokens(action.expected_recovered_tokens) }} tok</span>
+                :title="actionGainTitle(action)"
+              >+{{ formatTokens(actionGain(action)) }} tok</span>
             </header>
             <p class="action__summary">{{ action.summary }}</p>
             <p v-if="action.detail" class="action__detail">{{ action.detail }}</p>
@@ -125,6 +151,11 @@ function actionKey(action: RepairAction, index: number): string {
 <style scoped>
 .repair {
   padding: var(--cr-space-4);
+}
+
+.repair__unknown {
+  font-size: var(--cr-text-md);
+  color: var(--cr-text-faint);
 }
 
 .repair__family {

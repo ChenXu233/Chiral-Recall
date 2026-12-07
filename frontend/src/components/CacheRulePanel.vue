@@ -34,6 +34,13 @@ const minLabel = computed(() => {
   return `≤ ${upper} token`;
 });
 
+/** 没有命中样本时 boundary_tokens 是缺失的，显示 0 会读成「前缀是空的」。 */
+const boundaryLabel = computed(() => {
+  const tokens = inferred.value?.boundary_tokens;
+  if (tokens === undefined || tokens === null) return '未测出';
+  return formatTokens(tokens);
+});
+
 const ttlLabel = computed(() => {
   const info = inferred.value;
   if (!info) return '未知';
@@ -72,8 +79,15 @@ const ttlLabel = computed(() => {
         </div>
         <div class="cr-kpi">
           <span class="cr-kpi__label">稳定前缀</span>
-          <span class="cr-kpi__value">{{ formatTokens(inferred?.boundary_tokens) }}</span>
-          <span class="cr-kpi__sub">{{ formatInt(inferred?.stable_prefix_bytes) }} 字节共用</span>
+          <span class="cr-kpi__value" :class="{ 'rule__unknown': boundaryLabel === '未测出' }">
+            {{ boundaryLabel }}
+          </span>
+          <span class="cr-kpi__sub">
+            <template v-if="inferred?.stable_prefix_bytes">
+              {{ formatInt(inferred.stable_prefix_bytes) }} 字节共用
+            </template>
+            <template v-else>还没有可比较的多轮</template>
+          </span>
         </div>
         <div class="cr-kpi">
           <span class="cr-kpi__label">置信度</span>
@@ -137,6 +151,11 @@ const ttlLabel = computed(() => {
 
 .rule__family {
   font-size: var(--cr-text-lg);
+}
+
+.rule__unknown {
+  font-size: var(--cr-text-md);
+  color: var(--cr-text-faint);
 }
 
 .rule__small {
