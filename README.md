@@ -64,6 +64,7 @@ LLM 提供商通常只复用从 prompt 开头开始的连续 token 前缀：
 | DeepSeek 缓存单元模型（request_end / output_end / common_prefix / fixed_interval） | ✅ 四种单元均已实现；fixed_interval 默认关闭，按校准建议开启 |
 | 预测命中 vs actual 校准 | ✅ 每 turn 记录预测单元，聚合 observed / MAE / bias / 分单元类型 / block 对齐 |
 | prompt-visible diff / 最早分歧 | ✅ API + Dashboard `Prompt` Tab |
+| 成因分类与排名 | ✅ turn 级 `cache_reason`（hit / partial / provider_side / prompt diff）+ `/api/sessions/{id}/causes` |
 | 安全优化器（S0–S2） | ✅ 已实现；默认 off，S2 会改变语义 |
 | Dashboard 重写 | ⏳ 未开始 |
 
@@ -157,6 +158,7 @@ client = Anthropic(base_url="http://localhost:9881")
 | `GET` | `/api/sessions` | 会话列表（当前最多 50 条） |
 | `GET` | `/api/sessions/{id}` | 会话 + turns |
 | `GET` | `/api/sessions/{id}/calibration` | 预测 vs actual 校准：覆盖率、MAE、bias、分单元类型、block 对齐 |
+| `GET` | `/api/sessions/{id}/causes` | 成因排名：reason + prompt diff 维度、turn 数、wasted tokens |
 | `GET` | `/api/turns/{id}/diff` | turn 间字节 diff；无 diff 时返回 `null` |
 | `GET` | `/api/turns/{id}/prompt-diff` | prompt-visible diff + 最早分歧；无上一轮时返回 `null` |
 | `GET` | `/api/turns/{id}/optimized-diff` | raw vs optimized；未优化时返回 `null` |

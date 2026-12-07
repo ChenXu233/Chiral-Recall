@@ -92,6 +92,9 @@ func (s *SQLiteStore) migrate() error {
 		optimizer_mode TEXT,
 		optimizer_reason TEXT,
 		diff_type TEXT,
+		prompt_diff_kind TEXT,
+		cache_reason TEXT,
+		provider_cache_miss_reason TEXT,
 		input_tokens INTEGER,
 		output_tokens INTEGER,
 		cached_input_tokens INTEGER,
@@ -157,6 +160,15 @@ func (s *SQLiteStore) migrate() error {
 		return err
 	}
 	if err := s.addColumnIfMissing("turns", "optimizer_reason", "TEXT"); err != nil {
+		return err
+	}
+	if err := s.addColumnIfMissing("turns", "prompt_diff_kind", "TEXT"); err != nil {
+		return err
+	}
+	if err := s.addColumnIfMissing("turns", "cache_reason", "TEXT"); err != nil {
+		return err
+	}
+	if err := s.addColumnIfMissing("turns", "provider_cache_miss_reason", "TEXT"); err != nil {
 		return err
 	}
 
@@ -296,11 +308,13 @@ func (s *SQLiteStore) AppendTurn(turn *types.Turn) error {
 		`INSERT INTO turns (id, session_id, turn_number, timestamp, cache_hit, simulated_hit,
 		                   predicted_hit_tokens, predicted_unit_id, predicted_unit_kind,
 		                   optimizer_mode, optimizer_reason, diff_type,
+		                   prompt_diff_kind, cache_reason, provider_cache_miss_reason,
 		                   input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		turn.ID, turn.SessionID, turn.TurnNumber, now, turn.CacheHit, turn.SimulatedHit,
 		turn.PredictedHitTokens, turn.PredictedUnitID, turn.PredictedUnitKind,
 		turn.OptimizerMode, turn.OptimizerReason, turn.DiffType,
+		turn.PromptDiffKind, turn.CacheReason, turn.ProviderCacheMissReason,
 		inputTokens, outputTokens, cachedInputTokens, cacheCreationInputTokens,
 	)
 	if err != nil {
@@ -352,6 +366,7 @@ func (s *SQLiteStore) GetSessionTurns(sessionID string) ([]*types.Turn, error) {
 		`SELECT id, session_id, turn_number, timestamp, cache_hit, simulated_hit,
 		        predicted_hit_tokens, predicted_unit_id, predicted_unit_kind,
 		        optimizer_mode, optimizer_reason, diff_type,
+		        prompt_diff_kind, cache_reason, provider_cache_miss_reason,
 		        input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens
 		 FROM turns WHERE session_id = ? ORDER BY turn_number ASC`, sessionID,
 	)
@@ -370,6 +385,7 @@ func (s *SQLiteStore) GetSessionTurns(sessionID string) ([]*types.Turn, error) {
 			&cacheHit, &t.SimulatedHit, &t.PredictedHitTokens,
 			&t.PredictedUnitID, &t.PredictedUnitKind,
 			&t.OptimizerMode, &t.OptimizerReason, &t.DiffType,
+			&t.PromptDiffKind, &t.CacheReason, &t.ProviderCacheMissReason,
 			&inputTokens, &outputTokens, &cachedInputTokens, &cacheCreationInputTokens,
 		); err != nil {
 			return nil, err
@@ -396,6 +412,7 @@ func (s *SQLiteStore) GetTurn(turnID string) (*types.Turn, error) {
 		`SELECT id, session_id, turn_number, timestamp, cache_hit, simulated_hit,
 		        predicted_hit_tokens, predicted_unit_id, predicted_unit_kind,
 		        optimizer_mode, optimizer_reason, diff_type,
+		        prompt_diff_kind, cache_reason, provider_cache_miss_reason,
 		        input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens
 		 FROM turns WHERE id = ?`, turnID,
 	)
@@ -407,6 +424,7 @@ func (s *SQLiteStore) GetTurn(turnID string) (*types.Turn, error) {
 		&cacheHit, &t.SimulatedHit, &t.PredictedHitTokens,
 		&t.PredictedUnitID, &t.PredictedUnitKind,
 		&t.OptimizerMode, &t.OptimizerReason, &t.DiffType,
+		&t.PromptDiffKind, &t.CacheReason, &t.ProviderCacheMissReason,
 		&inputTokens, &outputTokens, &cachedInputTokens, &cacheCreationInputTokens,
 	); err != nil {
 		return nil, err

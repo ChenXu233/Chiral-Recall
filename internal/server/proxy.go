@@ -17,8 +17,10 @@ import (
 	"github.com/ChenXu233/Chiral-Recall/internal/attrib"
 	"github.com/ChenXu233/Chiral-Recall/internal/cache"
 	"github.com/ChenXu233/Chiral-Recall/internal/cacheunit"
+	"github.com/ChenXu233/Chiral-Recall/internal/cause"
 	"github.com/ChenXu233/Chiral-Recall/internal/diff"
 	"github.com/ChenXu233/Chiral-Recall/internal/optimizer"
+	"github.com/ChenXu233/Chiral-Recall/internal/promptdiff"
 	"github.com/ChenXu233/Chiral-Recall/internal/promptview"
 	"github.com/ChenXu233/Chiral-Recall/internal/storage"
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
@@ -261,6 +263,7 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		forwardBody:       forwardBody,
 		response:          fullResponse,
 		prompt:            promptBytes,
+		view:              view,
 		assistantBoundary: assistantBoundary,
 		predictedHits:     predictedHitTokens,
 		predictedUnitID:   predictedUnitID,
@@ -407,6 +410,7 @@ type turnBackfill struct {
 	forwardBody       []byte
 	response          []byte
 	prompt            []byte
+	view              *promptview.View
 	assistantBoundary int
 	predictedHits     int
 	predictedUnitID   string
@@ -420,13 +424,14 @@ type turnBackfill struct {
 
 func (p *Proxy) backfillTurn(in turnBackfill) {
 	res := usage.Parse(in.provider, in.response, in.streaming)
+	parent := p.loadParentRequest(in)
 	if res.Usage != nil && in.requestID != "" {
 		if err := p.sqlite.UpdateNodeUsage(in.requestID, res.Usage.InputTokens, res.Usage.CachedInputTokens, res.Usage.OutputTokens); err != nil {
 			log.Printf("update node usage %s: %v", in.requestID, err)
 		}
 	}
 	if p.units != nil && res.Usage != nil && res.Usage.InputTokens > 0 && len(in.prompt) > 0 {
-		p.observeUnits(in, res.Usage, time.Now())
+		p.observeUnits(in, res.Usage, parent, time.Now())
 	}
 
 	if _, err := p.blobs.Save(in.sessionID, in.turnNumber, "raw", in.rawBody); err != nil {
@@ -449,23 +454,83 @@ func (p *Proxy) backfillTurn(in turnBackfill) {
 		}
 	}
 
+	promptKind := ""
+	if parent != nil && in.view != nil {
+		// The prompt-visible change against the DAG parent. http_only (top-level
+		// JSON order/whitespace) is recorded but never treated as a miss cause.
+		result := promptdiff.Compare(promptview.FromRequest(parent.req), in.view, parent.raw, in.rawBody)
+		promptKind = string(result.Kind)
+	}
+	promptTokens, cachedTokens := 0, 0
+	if res.Usage != nil {
+		promptTokens = res.Usage.InputTokens
+		cachedTokens = res.Usage.CachedInputTokens
+	}
+	reason := cause.Classify(cause.Input{
+		HasPrevious:        parent != nil,
+		PromptKind:         promptdiff.Kind(promptKind),
+		PromptTokens:       promptTokens,
+		CachedTokens:       cachedTokens,
+		CacheKnown:         res.HasUsage,
+		ProviderMissReason: res.CacheMissReason,
+	})
+
 	turn := &types.Turn{
-		ID:                 fmt.Sprintf("%s_%d", in.sessionID, in.turnNumber),
-		SessionID:          in.sessionID,
-		TurnNumber:         in.turnNumber,
-		Timestamp:          time.Now(),
-		CacheHit:           res.CacheHit(),
-		SimulatedHit:       in.simulatedHit,
-		PredictedHitTokens: in.predictedHits,
-		PredictedUnitID:    in.predictedUnitID,
-		PredictedUnitKind:  in.predictedUnitKind,
-		OptimizerMode:      in.optimizerMode,
-		OptimizerReason:    in.optimizerReason,
-		DiffType:           dt,
-		TokenUsage:         res.Usage,
+		ID:                      fmt.Sprintf("%s_%d", in.sessionID, in.turnNumber),
+		SessionID:               in.sessionID,
+		TurnNumber:              in.turnNumber,
+		Timestamp:               time.Now(),
+		CacheHit:                res.CacheHit(),
+		SimulatedHit:            in.simulatedHit,
+		PredictedHitTokens:      in.predictedHits,
+		PredictedUnitID:         in.predictedUnitID,
+		PredictedUnitKind:       in.predictedUnitKind,
+		OptimizerMode:           in.optimizerMode,
+		OptimizerReason:         in.optimizerReason,
+		DiffType:                dt,
+		PromptDiffKind:          promptKind,
+		CacheReason:             string(reason),
+		ProviderCacheMissReason: res.CacheMissReason,
+		TokenUsage:              res.Usage,
 	}
 	if err := p.sqlite.AppendTurn(turn); err != nil {
 		log.Printf("append turn %s: %v", turn.ID, err)
+	}
+}
+
+// parentRequest is the decoded DAG parent of a turn: its node (with usage), its
+// raw request bytes, and its append-friendly prompt text.
+type parentRequest struct {
+	node   *types.RequestNode
+	req    *types.Request
+	raw    []byte
+	prompt []byte
+}
+
+// loadParentRequest decodes the DAG parent. It returns nil when the parent
+// node, blob, or request cannot be read; cause classification then reports a
+// first turn instead of inventing evidence.
+func (p *Proxy) loadParentRequest(in turnBackfill) *parentRequest {
+	if in.parentID == "" {
+		return nil
+	}
+	node, err := p.sqlite.GetNode(in.parentID)
+	if err != nil {
+		return nil
+	}
+	raw, err := p.blobs.Load(in.sessionID, node.TurnNumber, "raw")
+	if err != nil {
+		return nil
+	}
+	req, err := adapter.Decode(in.provider, raw)
+	if err != nil {
+		return nil
+	}
+	return &parentRequest{
+		node:   node,
+		req:    req,
+		raw:    raw,
+		prompt: promptview.FromRequest(req).PromptText(),
 	}
 }
 
@@ -473,46 +538,33 @@ func (p *Proxy) backfillTurn(in turnBackfill) {
 // request boundary, optional fixed-interval units, the common prefix with the
 // DAG parent, and the assistant-output boundary (prompt + generated output).
 // Units are best-effort; a failure must never affect the client response.
-func (p *Proxy) observeUnits(in turnBackfill, u *types.Usage, now time.Time) {
+func (p *Proxy) observeUnits(in turnBackfill, u *types.Usage, parent *parentRequest, now time.Time) {
 	if _, err := p.units.ObserveRequest(in.provider, in.model, in.sessionID, in.prompt, u.InputTokens, now); err != nil {
 		log.Printf("observe request unit %s: %v", in.requestID, err)
 	}
 	if _, err := p.units.ObserveFixedIntervals(in.provider, in.model, in.sessionID, in.prompt, u.InputTokens, now); err != nil {
 		log.Printf("observe fixed intervals %s: %v", in.requestID, err)
 	}
-	if in.parentID == "" {
+	if parent == nil {
 		return
 	}
-	parent, err := p.sqlite.GetNode(in.parentID)
-	if err != nil {
-		return
-	}
-	parentBlob, err := p.blobs.Load(in.sessionID, parent.TurnNumber, "raw")
-	if err != nil {
-		return
-	}
-	parentReq, err := adapter.Decode(in.provider, parentBlob)
-	if err != nil {
-		return
-	}
-	parentPrompt := promptview.FromRequest(parentReq).PromptText()
-	if _, err := p.units.ObserveCommonPrefix(in.provider, in.model, in.sessionID, parentPrompt, in.prompt, parent.PromptTokens, u.InputTokens, now); err != nil {
+	if _, err := p.units.ObserveCommonPrefix(in.provider, in.model, in.sessionID, parent.prompt, in.prompt, parent.node.PromptTokens, u.InputTokens, now); err != nil {
 		log.Printf("observe common prefix %s: %v", in.requestID, err)
 	}
-	if in.assistantBoundary <= 0 || in.assistantBoundary <= len(parentPrompt) || in.assistantBoundary > len(in.prompt) {
+	if in.assistantBoundary <= 0 || in.assistantBoundary <= len(parent.prompt) || in.assistantBoundary > len(in.prompt) {
 		return
 	}
 	// The output-boundary token length is anchored to the parent request's
 	// prompt tokens plus the parent completion tokens. It is trustworthy only
 	// when this request appends to the parent prompt without rewriting it.
-	if !bytes.HasPrefix(in.prompt, parentPrompt) || parent.PromptTokens <= 0 {
+	if !bytes.HasPrefix(in.prompt, parent.prompt) || parent.node.PromptTokens <= 0 {
 		return
 	}
-	parentTurn, err := p.sqlite.GetTurn(fmt.Sprintf("%s_%d", in.sessionID, parent.TurnNumber))
+	parentTurn, err := p.sqlite.GetTurn(fmt.Sprintf("%s_%d", in.sessionID, parent.node.TurnNumber))
 	if err != nil || parentTurn.TokenUsage == nil || parentTurn.TokenUsage.OutputTokens <= 0 {
 		return
 	}
-	tokenLen := parent.PromptTokens + parentTurn.TokenUsage.OutputTokens
+	tokenLen := parent.node.PromptTokens + parentTurn.TokenUsage.OutputTokens
 	if _, err := p.units.ObserveOutputEnd(in.provider, in.model, in.sessionID, in.prompt, in.assistantBoundary, tokenLen, now); err != nil {
 		log.Printf("observe output end %s: %v", in.requestID, err)
 	}

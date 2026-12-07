@@ -35,7 +35,13 @@ type Turn struct {
 	OptimizerMode      string    `json:"optimizer_mode,omitempty"`
 	OptimizerReason    string    `json:"optimizer_reason,omitempty"`
 	DiffType           string    `json:"diff_type,omitempty"`
-	TokenUsage         *Usage    `json:"token_usage,omitempty"`
+	// PromptDiffKind is the prompt-visible change against the DAG parent.
+	PromptDiffKind string `json:"prompt_diff_kind,omitempty"`
+	// CacheReason explains this turn's cache outcome; see internal/cause.
+	CacheReason string `json:"cache_reason,omitempty"`
+	// ProviderCacheMissReason is the upstream's own diagnostics text, when present.
+	ProviderCacheMissReason string `json:"provider_cache_miss_reason,omitempty"`
+	TokenUsage              *Usage `json:"token_usage,omitempty"`
 }
 
 // Usage holds token consumption for a turn.

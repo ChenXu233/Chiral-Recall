@@ -369,6 +369,13 @@ PromptDiff {
 - 检查 `prompt_cache_key` 是否变化（OpenAI 路由）；
 - 标 `provider_side`，并保留 actual usage 作为唯一结论。
 
+落地方式：
+
+- 每个 turn 落库 `prompt_diff_kind`、`cache_reason`、`provider_cache_miss_reason`（上游 diagnostics 有就保留原文）；
+- 判定顺序：没有 usage → `no_usage`；actual 命中 → `hit` / `partial_hit`（以 usage 为准，优先于任何 diff）；首轮 → `first_turn`；无 prompt 变化（`identical` / `http_only` / `append_only`）→ `provider_side`；其余按 prompt diff 类型；
+- `GET /api/sessions/{id}/causes` 按 `(reason, prompt_diff_kind)` 聚合 turn 数与 wasted tokens（`prompt_tokens - cached_tokens`）；首轮和无 usage 的 turn 不计入 wasted；
+- Dashboard 的 Causes Tab 按 wasted tokens 排序；turn 卡片直接显示单轮原因，悬停可看 prompt diff 与 provider 自述原因。
+
 ### 6.4 字节级证据
 
 `byte_diff` 仍然保留：
@@ -471,6 +478,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 - `GET /api/turns/{id}`：usage、prompt_diff、byte_diff、cache units；
 - `GET /api/turns/{id}/diff?mode=prompt|bytes|optimized`；
 - `GET /api/sessions/{id}/calibration`：预测 vs actual 校准（已实现）；
+- `GET /api/sessions/{id}/causes`：成因排名与 wasted tokens（已实现）；
 - `GET /api/units?session_id=`：单元时间线；
 - `GET /api/stats/overview`：聚合；
 - `GET /api/events`：SSE 实时 tail。
@@ -548,6 +556,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 | 缓存单元模型（request_end / output_end / common_prefix / fixed_interval） | 已实现；fixed_interval 默认关闭，按校准建议开启 |
 | predicted vs actual 校准 | 已实现聚合 API + Dashboard 校准条；记录预测单元类型、MAE、bias、block 对齐 |
 | prompt-visible diff / 最早分歧 | 已实现 API（`/api/turns/{id}/prompt-diff`）+ Dashboard `Prompt` Tab |
+| 成因分类与排名 | 已实现：turn 级 `cache_reason` + provider diagnostics；`/api/sessions/{id}/causes` 聚合 wasted tokens |
 | 安全优化器（S0–S2） | 已实现；默认 off，S2 显式开启且会改变语义 |
 | 三层身份（session / prefix / client） | 设计完成，未实现 |
 | Dashboard 重写 | 未开始 |
@@ -556,7 +565,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 
 1. **兼容层**：OpenAI-compatible 路由 / 流式 / usage / passthrough / append-only / 统计。
 2. **算法层**：PromptView、请求 DAG、DeepSeek 四种缓存单元、校准聚合（已落地；`fixed_interval` 需显式开启）。
-3. **诊断层**：prompt_diff、最早分歧（已实现 API）；cause ranking、Dashboard 接入待补。
+3. **诊断层**：prompt_diff、最早分歧、cause ranking 已实现（API + Dashboard Causes Tab）；成因与成本换算、Dashboard 重写待补。
 4. **优化层**：S0–S2 已实现；S2 的预览 UI、baseline/unit TTL 校验待补。
 5. **UI**：重写 Dashboard，按“原因 → 证据 → 成本”组织。
 

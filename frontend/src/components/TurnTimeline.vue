@@ -14,6 +14,40 @@ function predictionTitle(turn: Turn): string {
   const kind = turn.predicted_unit_kind || 'unknown unit';
   return `Predicted ${turn.predicted_hit_tokens} cached tokens from a ${kind} unit`;
 }
+
+const reasonLabels: Record<string, string> = {
+  hit: 'hit',
+  partial_hit: 'partial',
+  provider_side: 'provider',
+  first_turn: 'first',
+  no_usage: 'no usage',
+  suffix_changed: 'suffix',
+  mid_history_changed: 'mid hist',
+  system_changed: 'system',
+  tools_order_changed: 'tools',
+  tools_definition_changed: 'tools',
+  model_changed: 'model',
+  cache_control_changed: 'cache ctl',
+  tool_choice_changed: 'choice',
+  dynamic_content: 'dynamic',
+  unknown: 'unknown',
+};
+
+function reasonLabel(reason: string): string {
+  return reasonLabels[reason] ?? reason.replace(/_/g, ' ');
+}
+
+function reasonClass(reason: string): string[] {
+  const outcomes = ['hit', 'partial_hit', 'provider_side', 'first_turn', 'no_usage', 'unknown'];
+  return ['reason-' + reason, outcomes.includes(reason) ? 'outcome' : 'changed'];
+}
+
+function reasonTitle(turn: Turn): string {
+  const parts = [`cause: ${turn.cache_reason}`];
+  if (turn.prompt_diff_kind) parts.push(`prompt diff: ${turn.prompt_diff_kind}`);
+  if (turn.provider_cache_miss_reason) parts.push(`provider: ${turn.provider_cache_miss_reason}`);
+  return parts.join('\n');
+}
 </script>
 
 <template>
@@ -35,6 +69,14 @@ function predictionTitle(turn: Turn): string {
           :class="t.cache_hit === null ? 'unknown' : (t.cache_hit ? 'hit' : 'miss')"
         >
           {{ t.cache_hit === null ? 'UNKNOWN' : (t.cache_hit ? 'HIT' : 'MISS') }}
+        </span>
+        <span
+          v-if="t.cache_reason"
+          class="reason-badge"
+          :class="reasonClass(t.cache_reason)"
+          :title="reasonTitle(t)"
+        >
+          {{ reasonLabel(t.cache_reason) }}
         </span>
         <span
           class="sim-badge"
@@ -109,7 +151,8 @@ function isOptimizable(diffType: string): boolean {
 .turn-header {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-bottom: 4px;
 }
 
@@ -141,6 +184,39 @@ function isOptimizable(diffType: string): boolean {
 .cache-badge.unknown {
   background: #30363d;
   color: #8b949e;
+}
+
+.reason-badge {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 2px;
+  letter-spacing: 0.3px;
+}
+
+.reason-badge.changed {
+  background: #da363333;
+  color: #f85149;
+}
+
+.reason-badge.outcome {
+  background: #30363d55;
+  color: #8b949e;
+}
+
+.reason-badge.reason-hit {
+  background: #23863633;
+  color: #3fb950;
+}
+
+.reason-badge.reason-partial_hit {
+  background: #d2992233;
+  color: #d29922;
+}
+
+.reason-badge.reason-provider_side {
+  background: #a371f733;
+  color: #bc8cff;
 }
 
 .sim-badge {

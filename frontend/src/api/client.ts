@@ -1,6 +1,6 @@
 import createClient from 'openapi-fetch';
 import type { paths } from './schema';
-import type { Session, SessionDetail, DiffResult, PromptDiffResult, Calibration } from '../types';
+import type { Session, SessionDetail, DiffResult, PromptDiffResult, Calibration, CauseSummary } from '../types';
 
 export const client = createClient<paths>({
   baseUrl: '',
@@ -37,6 +37,13 @@ export async function fetchOptimizedDiff(sessionId: string, turnNumber: number):
   });
   if (error) return null;
   return (data as DiffResult | undefined) ?? null;
+}
+
+export async function fetchCauses(sessionId: string): Promise<CauseSummary | null> {
+  const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/causes`);
+  if (!resp.ok) return null;
+  const payload = (await resp.json()) as { causes?: CauseSummary } | null;
+  return payload?.causes ?? null;
 }
 
 export async function fetchCalibration(sessionId: string): Promise<Calibration | null> {

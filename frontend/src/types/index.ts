@@ -24,6 +24,9 @@ export interface Turn {
   predicted_hit_tokens: number;
   predicted_unit_id?: string;
   predicted_unit_kind?: string;
+  prompt_diff_kind?: string;
+  cache_reason?: string;
+  provider_cache_miss_reason?: string;
   optimizer_mode?: string;
   optimizer_reason?: string;
   diff_type: string;
@@ -99,6 +102,35 @@ export interface Calibration {
   suggested_block?: number;
   suggested_block_share?: number;
   hints?: string[];
+}
+
+export interface CauseBucket {
+  reason: string;
+  prompt_kind?: string;
+  turns: number;
+  prompt_tokens: number;
+  cached_tokens: number;
+  wasted_tokens: number;
+}
+
+export interface CauseSummary {
+  session_id: string;
+  turns: number;
+  observed_turns: number;
+  hit_turns: number;
+  partial_hit_turns: number;
+  miss_turns: number;
+  first_turn_turns: number;
+  no_usage_turns: number;
+  prompt_tokens: number;
+  cached_tokens: number;
+  wasted_tokens: number;
+  buckets: CauseBucket[];
+}
+
+export interface CauseResponse {
+  session_id: string;
+  causes: CauseSummary;
 }
 
 export interface CalibrationResponse {

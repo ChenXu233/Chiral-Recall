@@ -1,11 +1,19 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
-import type { Session, SessionDetail, DiffResult, PromptDiffResult, Calibration } from '../types';
-import { client, fetchCalibration, fetchOptimizedDiff, fetchPromptDiff } from '../api/client';
+import type {
+  Session,
+  SessionDetail,
+  DiffResult,
+  PromptDiffResult,
+  Calibration,
+  CauseSummary,
+} from '../types';
+import { client, fetchCalibration, fetchCauses, fetchOptimizedDiff, fetchPromptDiff } from '../api/client';
 import SessionList from '../components/SessionList.vue';
 import TurnTimeline from '../components/TurnTimeline.vue';
 import DiffViewer from '../components/DiffViewer.vue';
 import PromptDiffViewer from '../components/PromptDiffViewer.vue';
+import CauseRanking from '../components/CauseRanking.vue';
 
 const sessions = ref<Session[]>([]);
 const selectedSessionId = ref('');
@@ -15,8 +23,9 @@ const diff = ref<DiffResult | null>(null);
 const optimizedDiff = ref<DiffResult | null>(null);
 const promptDiff = ref<PromptDiffResult | null>(null);
 const calibration = ref<Calibration | null>(null);
+const causeSummary = ref<CauseSummary | null>(null);
 const loadingDiff = ref(false);
-const activeTab = ref<'raw' | 'optimized' | 'prompt'>('raw');
+const activeTab = ref<'raw' | 'optimized' | 'prompt' | 'causes'>('raw');
 
 async function onSessionSelect(id: string) {
   selectedSessionId.value = id;
@@ -25,6 +34,8 @@ async function onSessionSelect(id: string) {
   optimizedDiff.value = null;
   promptDiff.value = null;
   calibration.value = null;
+  causeSummary.value = null;
+  activeTab.value = 'raw';
   const { data, error } = await client.GET('/api/sessions/{id}', {
     params: { path: { id } },
   });
@@ -33,7 +44,9 @@ async function onSessionSelect(id: string) {
   } else {
     sessionDetail.value = data as SessionDetail;
   }
-  calibration.value = await fetchCalibration(id);
+  const [calib, causes] = await Promise.all([fetchCalibration(id), fetchCauses(id)]);
+  calibration.value = calib;
+  causeSummary.value = causes;
 }
 
 function formatPercent(value: number | undefined): string {
@@ -168,6 +181,12 @@ onMounted(async () => {
                 :class="{ active: activeTab === 'optimized' }"
                 @click="activeTab = 'optimized'"
               >Optimized</button>
+              <button
+                v-if="causeSummary"
+                class="tab-btn"
+                :class="{ active: activeTab === 'causes' }"
+                @click="activeTab = 'causes'"
+              >Causes</button>
             </div>
             <DiffViewer
               v-if="activeTab === 'raw'"
@@ -180,8 +199,17 @@ onMounted(async () => {
               :loading="loadingDiff"
             />
             <DiffViewer
-              v-else
+              v-else-if="activeTab === 'optimized'"
               :diff="optimizedDiff"
+              :loading="loadingDiff"
+            />
+            <CauseRanking
+              v-else-if="activeTab === 'causes'"
+              :summary="causeSummary"
+            />
+            <DiffViewer
+              v-else
+              :diff="null"
               :loading="loadingDiff"
             />
           </div>

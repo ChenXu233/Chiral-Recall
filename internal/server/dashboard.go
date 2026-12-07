@@ -8,6 +8,7 @@ import (
 
 	"github.com/ChenXu233/Chiral-Recall/internal/adapter"
 	"github.com/ChenXu233/Chiral-Recall/internal/calib"
+	"github.com/ChenXu233/Chiral-Recall/internal/cause"
 	"github.com/ChenXu233/Chiral-Recall/internal/diff"
 	"github.com/ChenXu233/Chiral-Recall/internal/promptdiff"
 	"github.com/ChenXu233/Chiral-Recall/internal/promptview"
@@ -32,6 +33,8 @@ func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
 		d.handleListSessions(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/calibration"):
 		d.handleCalibration(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/causes"):
+		d.handleCauses(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/"):
 		d.handleSessionDetail(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/optimized-diff"):
@@ -125,6 +128,37 @@ func (d *Dashboard) handleCalibration(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"session_id":  id,
 		"calibration": calib.Summarize(turns),
+	})
+}
+
+// handleCauses godoc
+// @Summary Get cause ranking
+// @Description Rank cache miss causes for a session, with wasted tokens
+// @Tags sessions
+// @Produce json
+// @Param id path string true "Session ID"
+// @Success 200 {object} map[string]interface{}
+// @Failure 404 {string} string "not found"
+// @Router /api/sessions/{id}/causes [get]
+func (d *Dashboard) handleCauses(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/sessions/"), "/causes")
+	if id == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := d.sqlite.GetSession(id); err != nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	turns, err := d.sqlite.GetSessionTurns(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"session_id": id,
+		"causes":     cause.Summarize(id, turns),
 	})
 }
 

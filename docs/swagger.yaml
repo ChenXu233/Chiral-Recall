@@ -76,6 +76,34 @@ paths:
           description: not found
           schema:
             type: string
+  /api/sessions/{id}/causes:
+    get:
+      description: Rank cache miss causes for a session, with wasted tokens
+      produces:
+        - application/json
+      tags:
+        - sessions
+      summary: Get cause ranking
+      parameters:
+        - type: string
+          description: Session ID
+          name: id
+          in: path
+          required: true
+      responses:
+        '200':
+          description: OK
+          schema:
+            type: object
+            properties:
+              session_id:
+                type: string
+              causes:
+                $ref: '#/definitions/cause.Summary'
+        '404':
+          description: not found
+          schema:
+            type: string
   /api/turns/{id}/diff:
     get:
       description: Get diff between consecutive turns
@@ -215,6 +243,50 @@ definitions:
         type: integer
       cache_creation_input_tokens:
         type: integer
+  cause.Bucket:
+    type: object
+    properties:
+      reason:
+        type: string
+      prompt_kind:
+        type: string
+      turns:
+        type: integer
+      prompt_tokens:
+        type: integer
+      cached_tokens:
+        type: integer
+      wasted_tokens:
+        type: integer
+  cause.Summary:
+    type: object
+    properties:
+      session_id:
+        type: string
+      turns:
+        type: integer
+      observed_turns:
+        type: integer
+      hit_turns:
+        type: integer
+      partial_hit_turns:
+        type: integer
+      miss_turns:
+        type: integer
+      first_turn_turns:
+        type: integer
+      no_usage_turns:
+        type: integer
+      prompt_tokens:
+        type: integer
+      cached_tokens:
+        type: integer
+      wasted_tokens:
+        type: integer
+      buckets:
+        type: array
+        items:
+          $ref: '#/definitions/cause.Bucket'
   calib.KindStats:
     type: object
     properties:
