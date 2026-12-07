@@ -226,3 +226,36 @@ func marked(t *testing.T, role, text string) types.Message {
 		Raw:  []byte(`{"role":"` + role + `","content":[{"type":"text","text":"` + text + `","cache_control":{"type":"ephemeral"}}]}`),
 	}
 }
+
+// TestBuildSeesTopLevelCacheControl checks Anthropic's automatic caching form:
+// one cache_control field at the top of the request, which places a single
+// checkpoint on the latest message. A planner that only scans messages and
+// tools would tell the caller to add a marker that is already there.
+func TestBuildSeesTopLevelCacheControl(t *testing.T) {
+	head := types.Message{Role: "user", Content: bigText(8000)}
+	tail := types.Message{Role: "user", Content: "now do Y"}
+	previous := view(t, "anthropic", "claude-sonnet-5", head, types.Message{Role: "user", Content: "now do X"})
+	current := view(t, "anthropic", "claude-sonnet-5", head, tail)
+	current.CacheControl = []byte(`{"type":"ephemeral"}`)
+
+	rule, _ := cacherule.Lookup("anthropic", "claude-sonnet-5")
+	plan := Build(Input{
+		Provider:     "anthropic",
+		Model:        "claude-sonnet-5",
+		Current:      current,
+		Previous:     previous,
+		Rule:         rule,
+		Inference:    reverse.Inference{StablePrefixBytes: len(previous.PromptThroughMessage(0)), TokensPerByte: 0.25, HitSamples: 3},
+		PromptTokens: 1200,
+		CachedTokens: 0,
+	})
+
+	if len(plan.ExistingBreakpoints) != 1 || plan.ExistingBreakpoints[0].Path != "cache_control" {
+		t.Fatalf("the top-level marker must be detected, got %+v", plan.ExistingBreakpoints)
+	}
+	for _, action := range plan.Actions {
+		if action.Kind == KindAddBreakpoint {
+			t.Fatal("a request that already carries cache_control must not be told to add one")
+		}
+	}
+}

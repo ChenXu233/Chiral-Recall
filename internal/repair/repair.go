@@ -369,9 +369,21 @@ func planGeneric(plan *Plan, in Input) {
 	})
 }
 
-// detectBreakpoints finds cache_control markers inside messages and tools.
+// detectBreakpoints finds cache_control markers in the three places the API
+// accepts them: a top-level field (Anthropic's "automatic caching", which
+// places one checkpoint on the latest message), inside message content blocks,
+// and inside tool definitions.
+//
+// Missing the top-level form would make the plan tell a caller to add a marker
+// it already sent.
 func detectBreakpoints(view *promptview.View) []Breakpoint {
 	var out []Breakpoint
+	// A top-level marker carries the value itself ({"type":"ephemeral"}), so
+	// its presence is the signal — looking for the "cache_control" key inside
+	// the value would never match.
+	if marker := bytes.TrimSpace(view.CacheControl); len(marker) > 0 && string(marker) != "null" {
+		out = append(out, Breakpoint{Path: "cache_control"})
+	}
 	for i, message := range view.Messages {
 		if hasCacheControl(messageJSON(message)) {
 			index := i
@@ -425,6 +437,11 @@ func tokensAt(view *promptview.View, index int, tokensPerByte float64, promptTok
 }
 
 func markerTokenEstimate(plan *Plan, in Input, marker Breakpoint) int {
+	if marker.Path == "cache_control" {
+		// Automatic caching puts its single checkpoint on the latest message,
+		// which is the whole prompt including the turn's new tail.
+		return in.PromptTokens
+	}
 	if marker.MessageIndex != nil {
 		return tokensAt(in.Current, *marker.MessageIndex, in.Inference.TokensPerByte, in.PromptTokens)
 	}
