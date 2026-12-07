@@ -7,33 +7,37 @@ import DiffViewer from './DiffViewer.vue';
 const props = defineProps<{
   sessionId: string;
   turnNumber: number;
+  appliedDiff: import('../types').DiffResult | null;
 }>();
 
 const result = ref<OptimizerPreviewResult | null>(null);
 const loading = ref(false);
 const error = ref('');
+const mode = ref<'s1' | 's2' | null>(null);
 
 watch(
   () => [props.sessionId, props.turnNumber],
   () => {
     result.value = null;
     error.value = '';
+    mode.value = null;
   },
 );
 
-async function preview(mode: 's1' | 's2') {
+async function preview(next: 's1' | 's2'): Promise<void> {
   loading.value = true;
   error.value = '';
+  mode.value = next;
   try {
-    const response = await fetchOptimizerPreview(props.sessionId, props.turnNumber, mode);
+    const response = await fetchOptimizerPreview(props.sessionId, props.turnNumber, next);
     if (!response) {
-      error.value = 'Preview request failed';
+      error.value = '预览请求失败：这一轮可能没有存下请求体。';
       result.value = null;
     } else {
       result.value = response;
     }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Preview request failed';
+    error.value = err instanceof Error ? err.message : '预览请求失败。';
   } finally {
     loading.value = false;
   }
@@ -41,184 +45,173 @@ async function preview(mode: 's1' | 's2') {
 </script>
 
 <template>
-  <div class="optimizer-preview">
+  <div class="optimizer">
+    <section class="intro">
+      <h3 class="intro__title">优化器预览</h3>
+      <p class="intro__body">
+        下面两个按钮只是<strong>算一遍</strong>，不会向上游发送任何请求。S1 只重排工具顺序；
+        S2 会保留 baseline 前缀并追加变化的尾部，<strong>会改变模型读到的内容</strong>，
+        自己确认过再开。
+      </p>
+    </section>
+
     <div class="controls">
-      <span class="caption">Preview without sending upstream:</span>
-      <button class="preview-btn" :disabled="loading" @click="preview('s1')">S1 · reorder tools</button>
-      <button class="preview-btn primary" :disabled="loading" @click="preview('s2')">S2 · keep baseline prefix</button>
+      <button class="cr-btn" :disabled="loading" @click="preview('s1')">
+        S1 · 重排工具
+      </button>
+      <button class="cr-btn" :disabled="loading" @click="preview('s2')">
+        S2 · 保留 baseline 前缀
+      </button>
+      <span v-if="loading" class="controls__state">计算中…</span>
     </div>
 
-    <div v-if="loading" class="placeholder">Computing preview…</div>
-    <div v-else-if="error" class="placeholder error">{{ error }}</div>
+    <div v-if="error" class="cr-placeholder cr-placeholder--error">{{ error }}</div>
 
     <template v-else-if="result">
       <div class="verdict">
-        <span class="verdict-badge" :class="result.preview.applied ? 'applied' : 'skipped'">
-          {{ result.preview.applied ? 'WOULD APPLY' : 'SKIPPED' }}
-        </span>
-        <span class="mode">mode {{ result.mode }}</span>
-        <span v-if="result.baseline_turn" class="meta">
-          baseline turn #{{ result.baseline_turn }}
+        <span
+          class="cr-chip"
+          :class="result.preview.applied ? 'cr-chip--ok' : 'cr-chip--warn'"
+        >{{ result.preview.applied ? '会生效' : '会跳过' }}</span>
+        <span class="cr-chip cr-chip--mono">mode {{ result.mode }}</span>
+        <span v-if="result.baseline_turn" class="verdict__meta">
+          baseline 第 {{ result.baseline_turn }} 轮
           <template v-if="result.baseline_age_seconds !== undefined">
-            ({{ result.baseline_age_seconds }}s old)
+            （{{ result.baseline_age_seconds }} 秒前）
           </template>
         </span>
-        <span v-if="result.baseline_skip" class="meta warn">{{ result.baseline_skip }}</span>
+        <span v-if="result.baseline_skip" class="verdict__meta is-warn">{{ result.baseline_skip }}</span>
       </div>
 
-      <p v-if="result.preview.reason" class="reason">{{ result.preview.reason }}</p>
-      <p v-if="result.preview.risk" class="risk">{{ result.preview.risk }}</p>
+      <p v-if="result.preview.reason" class="line">{{ result.preview.reason }}</p>
+      <p v-if="result.preview.risk" class="line is-warn">{{ result.preview.risk }}</p>
 
-      <div v-if="result.preview.applied" class="applied-details">
-        <span v-if="result.preview.reordered_tools">
-          tools reordered: {{ result.preview.reordered_tools }}
+      <div v-if="result.preview.applied" class="facts">
+        <span v-if="result.preview.reordered_tools" class="cr-chip">
+          重排工具 {{ result.preview.reordered_tools }}
         </span>
-        <span v-if="result.preview.appended_messages">
-          messages appended: {{ result.preview.appended_messages }}
+        <span v-if="result.preview.appended_messages" class="cr-chip">
+          追加消息 {{ result.preview.appended_messages }}
         </span>
-        <span v-if="result.prompt_diff">
-          prompt diff after rewrite: {{ result.prompt_diff.kind }}
-          <template v-if="result.prompt_diff.first_divergence?.path">
-            at {{ result.prompt_diff.first_divergence.path }}
-          </template>
+        <span v-if="result.prompt_diff" class="cr-chip cr-chip--mono">
+          改写后 prompt：{{ result.prompt_diff.kind }}
         </span>
       </div>
 
-      <p v-if="result.preview.applied" class="warning">
-        S2 changes what the model sees: the baseline prefix is kept and the changed tail is
-        appended. Only enable it explicitly, and review the body diff below.
+      <p v-if="result.preview.applied && mode === 's2'" class="line is-danger">
+        这一档会改变模型的输入。确认下面的字节 diff 之后，再决定要不要真的打开。
       </p>
 
-      <DiffViewer
-        v-if="result.byte_diff"
-        :diff="result.byte_diff"
-        :loading="false"
-      />
+      <div v-if="result.byte_diff" class="diff-wrap">
+        <DiffViewer :diff="result.byte_diff" :loading="false" />
+      </div>
     </template>
 
-    <div v-else class="placeholder">
-      Choose S1 or S2 to see what the optimizer would change for this turn.
+    <div v-else-if="appliedDiff" class="applied">
+      <div class="applied__head">
+        <span class="cr-chip cr-chip--violet">这一轮实际被优化过</span>
+        <span class="cr-muted">模型发的 body 与优化前的 body 对比：</span>
+      </div>
+      <div class="diff-wrap">
+        <DiffViewer :diff="appliedDiff" :loading="false" />
+      </div>
+    </div>
+
+    <div v-else class="cr-placeholder">
+      选 S1 或 S2 看优化器会把这一轮改成什么样。
     </div>
   </div>
 </template>
 
 <style scoped>
-.optimizer-preview {
-  padding: 14px 16px;
-  border-top: 1px solid #21262d;
+.optimizer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-3);
+  padding: var(--cr-space-4);
+  height: 100%;
+  overflow: auto;
+}
+
+.intro__title {
+  margin-bottom: 6px;
+  font-size: var(--cr-text-md);
+  font-weight: 650;
+}
+
+.intro__body {
+  font-size: var(--cr-text-sm);
+  line-height: 1.75;
+  color: var(--cr-text-dim);
+}
+
+.intro__body strong {
+  color: var(--cr-text);
 }
 
 .controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--cr-space-2);
   flex-wrap: wrap;
 }
 
-.caption {
-  font-size: 12px;
-  color: #8b949e;
-}
-
-.preview-btn {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 5px 10px;
-  border-radius: 4px;
-  border: 1px solid #30363d;
-  background: #161b22;
-  color: #c9d1d9;
-  cursor: pointer;
-}
-
-.preview-btn:hover:not(:disabled) {
-  border-color: #58a6ff;
-}
-
-.preview-btn.primary {
-  border-color: #1f6feb;
-  color: #58a6ff;
-}
-
-.preview-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
+.controls__state {
+  font-size: var(--cr-text-xs);
+  color: var(--cr-text-dim);
 }
 
 .verdict {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--cr-space-2);
   flex-wrap: wrap;
-  margin: 14px 0 8px;
-  font-size: 12px;
 }
 
-.verdict-badge {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  padding: 2px 6px;
-  border-radius: 3px;
+.verdict__meta {
+  font-size: var(--cr-text-xs);
+  color: var(--cr-text-dim);
 }
 
-.verdict-badge.applied {
-  background: #23863633;
-  color: #3fb950;
+.line {
+  font-size: var(--cr-text-sm);
+  line-height: 1.7;
+  color: var(--cr-text-dim);
 }
 
-.verdict-badge.skipped {
-  background: #30363d55;
-  color: #8b949e;
-}
-
-.mode,
-.meta {
-  font-family: monospace;
-  font-size: 11px;
-  color: #8b949e;
-}
-
-.meta.warn {
-  color: #d29922;
-}
-
-.reason {
-  margin: 4px 0;
-  font-size: 12px;
-  color: #c9d1d9;
-}
-
-.risk {
-  margin: 4px 0;
-  font-size: 12px;
-  color: #d29922;
-}
-
-.applied-details {
+.facts {
   display: flex;
-  gap: 14px;
+  gap: var(--cr-space-1);
   flex-wrap: wrap;
-  margin: 8px 0;
-  font-size: 12px;
-  color: #c9d1d9;
-  font-family: monospace;
 }
 
-.warning {
-  margin: 8px 0 12px;
-  font-size: 12px;
-  color: #f85149;
-  line-height: 1.5;
+.is-warn {
+  color: var(--cr-warn);
 }
 
-.placeholder {
-  padding: 18px 0;
-  color: #8b949e;
-  font-size: 13px;
+.is-danger {
+  color: var(--cr-danger);
+  font-weight: 600;
 }
 
-.placeholder.error {
-  color: #f85149;
+.applied {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-2);
+}
+
+.applied__head {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-2);
+  flex-wrap: wrap;
+  font-size: var(--cr-text-xs);
+}
+
+.diff-wrap {
+  min-height: 260px;
+  overflow: hidden;
+  border: 1px solid var(--cr-border);
+  border-radius: var(--cr-radius-sm);
 }
 </style>

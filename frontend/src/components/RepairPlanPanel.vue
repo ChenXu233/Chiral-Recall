@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { RepairAction, RepairPlanResponse } from '../types';
+import { riskTerm } from '../lib/labels';
+import { formatTokens } from '../lib/format';
 
 const props = defineProps<{
   plan: RepairPlanResponse | null;
@@ -9,33 +11,36 @@ const props = defineProps<{
 const actions = computed(() => props.plan?.plan.actions ?? []);
 const notes = computed(() => props.plan?.plan.notes ?? []);
 
-/**
- * Actions that are blocked are not suggestions: they are the reason the request
- * cannot be repaired. Ranking them next to real options would be dishonest.
- */
-const actionable = computed(() => actions.value.filter((a) => !a.blocker));
-const blocked = computed(() => actions.value.filter((a) => a.blocker));
-
-function riskLabel(risk: string): string {
-  if (risk === 'none') return 'no semantic change';
-  if (risk === 'low') return 'order only';
-  return 'changes what the model reads';
-}
-
-function riskClass(risk: string): string {
-  return `risk-${risk}`;
-}
+/** 被 blocked 的动作不是建议，是做不成的原因。混在选项里排就是骗人。 */
+const actionable = computed(() => actions.value.filter((action) => !action.blocker));
+const blocked = computed(() => actions.value.filter((action) => action.blocker));
 
 function kindLabel(kind: string): string {
   return kind.replace(/_/g, ' ');
 }
 
-function tokens(value: number | undefined): string {
-  const n = value ?? 0;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return `${n}`;
+/**
+ * 后端把 plan 级的 recoverable 封顶在本轮浪费上，单个动作的估算却是原始的。
+ * 直接显示原值会出现「浪费 40 tok、可回收 40 tok、这个动作 +51 tok」这种自相矛盾，
+ * 所以展示时同样封顶，并在 tooltip 里说清楚原值是多少。
+ */
+function actionGain(action: RepairAction): number {
+  const wasted = props.plan?.plan.wasted_tokens ?? 0;
+  return wasted > 0 ? Math.min(action.expected_recovered_tokens, wasted) : action.expected_recovered_tokens;
 }
+
+function actionGainTitle(action: RepairAction): string {
+  const capped = actionGain(action);
+  if (capped === action.expected_recovered_tokens) return '该动作估算可回收的 token 数';
+  return `该动作估算 ${action.expected_recovered_tokens} tok，已按本轮浪费封顶为 ${capped} tok`;
+}
+
+/** 没有稳定边界时不能说成 0 token：那是「量不出来」，不是「一个都没有」。 */
+const stableLabel = computed(() => {
+  const tokens = props.plan?.plan.stable_boundary_tokens;
+  if (tokens === undefined || tokens === null) return '未测出';
+  return formatTokens(tokens);
+});
 
 function actionKey(action: RepairAction, index: number): string {
   return `${action.kind}-${index}`;
@@ -43,250 +48,193 @@ function actionKey(action: RepairAction, index: number): string {
 </script>
 
 <template>
-  <div class="repair-panel">
+  <div class="repair">
     <template v-if="plan">
-      <div class="kpis">
-        <div class="kpi">
-          <div class="kpi-label">Wasted this turn</div>
-          <div class="kpi-value amber">{{ tokens(plan.plan.wasted_tokens) }}</div>
-          <div class="kpi-sub">of {{ tokens(plan.plan.prompt_tokens) }} prompt tokens</div>
+      <div class="cr-kpis">
+        <div class="cr-kpi">
+          <span class="cr-kpi__label">本轮浪费</span>
+          <span class="cr-kpi__value cr-kpi__value--warn">{{ formatTokens(plan.plan.wasted_tokens) }}</span>
+          <span class="cr-kpi__sub">占 {{ formatTokens(plan.plan.prompt_tokens) }} prompt token</span>
         </div>
-        <div class="kpi">
-          <div class="kpi-label">Recoverable</div>
-          <div class="kpi-value accent">{{ tokens(plan.plan.recoverable_tokens) }}</div>
-          <div class="kpi-sub">best single action, capped at waste</div>
+        <div class="cr-kpi">
+          <span class="cr-kpi__label">可回收</span>
+          <span class="cr-kpi__value cr-kpi__value--accent">{{ formatTokens(plan.plan.recoverable_tokens) }}</span>
+          <span class="cr-kpi__sub">取最好的单个动作，且不超过浪费</span>
         </div>
-        <div class="kpi">
-          <div class="kpi-label">Stable prefix</div>
-          <div class="kpi-value">{{ tokens(plan.plan.stable_boundary_tokens) }}</div>
-          <div class="kpi-sub">
+        <div class="cr-kpi">
+          <span class="cr-kpi__label">稳定前缀</span>
+          <span class="cr-kpi__value" :class="{ 'repair__unknown': stableLabel === '未测出' }">
+            {{ stableLabel }}
+          </span>
+          <span class="cr-kpi__sub">
             <template v-if="plan.plan.stable_message_index >= 0">
-              through messages[{{ plan.plan.stable_message_index }}]
+              到 messages[{{ plan.plan.stable_message_index }}] 为止
             </template>
-            <template v-else>nothing stable yet</template>
-          </div>
+            <template v-else>目前还没有稳定部分</template>
+          </span>
         </div>
-        <div class="kpi">
-          <div class="kpi-label">Family</div>
-          <div class="kpi-value mono">{{ plan.plan.family }}</div>
-          <div class="kpi-sub">{{ plan.inferred.confidence }} confidence</div>
-        </div>
-      </div>
-
-      <div v-if="actionable.length" class="section">
-        <div class="section-title">Options, best first</div>
-        <div
-          v-for="(action, index) in actionable"
-          :key="actionKey(action, index)"
-          class="action"
-        >
-          <div class="action-head">
-            <span class="kind mono">{{ kindLabel(action.kind) }}</span>
-            <span class="risk" :class="riskClass(action.semantic_risk)">
-              {{ riskLabel(action.semantic_risk) }}
-            </span>
-            <span v-if="action.expected_recovered_tokens > 0" class="recover mono">
-              +{{ tokens(action.expected_recovered_tokens) }} tok
-            </span>
-          </div>
-          <div class="summary">{{ action.summary }}</div>
-          <div v-if="action.detail" class="detail">{{ action.detail }}</div>
-          <div v-if="action.path" class="path mono">{{ action.path }}</div>
+        <div class="cr-kpi">
+          <span class="cr-kpi__label">缓存家族</span>
+          <span class="cr-kpi__value repair__family">{{ plan.plan.family }}</span>
+          <span class="cr-kpi__sub">{{ plan.inferred.confidence }} 置信度</span>
         </div>
       </div>
 
-      <div v-if="blocked.length" class="section">
-        <div class="section-title">Blocked</div>
-        <div v-for="(action, index) in blocked" :key="actionKey(action, index)" class="action blocked">
-          <div class="action-head">
-            <span class="kind mono">{{ kindLabel(action.kind) }}</span>
-            <span class="risk risk-blocked">cannot do this yet</span>
-          </div>
-          <div class="summary">{{ action.summary }}</div>
-          <div class="blocker">{{ action.blocker }}</div>
+      <section v-if="actionable.length" class="cr-section">
+        <h3 class="cr-section__title">可以做的事（最划算的在前面）</h3>
+        <div class="actions">
+          <article
+            v-for="(action, index) in actionable"
+            :key="actionKey(action, index)"
+            class="action"
+          >
+            <header class="action__head">
+              <span class="cr-chip cr-chip--mono">{{ kindLabel(action.kind) }}</span>
+              <span class="cr-chip" :class="`cr-chip--${riskTerm(action.semantic_risk).tone}`">
+                {{ riskTerm(action.semantic_risk).short }}
+              </span>
+              <span
+                v-if="action.expected_recovered_tokens > 0"
+                class="action__gain cr-num"
+                :title="actionGainTitle(action)"
+              >+{{ formatTokens(actionGain(action)) }} tok</span>
+            </header>
+            <p class="action__summary">{{ action.summary }}</p>
+            <p v-if="action.detail" class="action__detail">{{ action.detail }}</p>
+            <code v-if="action.path" class="action__path">{{ action.path }}</code>
+            <p class="action__risk">{{ riskTerm(action.semantic_risk).hint }}</p>
+          </article>
         </div>
-      </div>
+      </section>
 
-      <div v-if="notes.length" class="section">
-        <div class="section-title">Notes</div>
+      <section v-if="blocked.length" class="cr-section">
+        <h3 class="cr-section__title">做不成的动作</h3>
+        <div class="actions">
+          <article
+            v-for="(action, index) in blocked"
+            :key="actionKey(action, index)"
+            class="action action--blocked"
+          >
+            <header class="action__head">
+              <span class="cr-chip cr-chip--mono">{{ kindLabel(action.kind) }}</span>
+              <span class="cr-chip cr-chip--danger">暂时做不了</span>
+            </header>
+            <p class="action__summary">{{ action.summary }}</p>
+            <p class="action__blocker">{{ action.blocker }}</p>
+          </article>
+        </div>
+      </section>
+
+      <section v-if="notes.length" class="cr-section">
+        <h3 class="cr-section__title">备注</h3>
         <ul class="lines">
           <li v-for="note in notes" :key="note">{{ note }}</li>
         </ul>
-      </div>
+      </section>
 
-      <p class="footnote">
-        This is a plan, not a rewrite. Nothing here changes the request that was sent; enabling
-        the optimizer is what would. Recovered tokens are estimates capped at this turn's waste,
-        and every action that changes the prompt says so.
+      <p class="cr-note">
+        这是一份计划，不是改写。这里列出的任何动作都不会影响已经发出去的请求——
+        真正会改请求的是打开优化器。可回收 token 是估算值，并且封顶在本轮浪费上；
+        任何会改变 prompt 的动作都单独标注了。
       </p>
     </template>
 
-    <div v-else class="empty">
-      <strong>No repair plan for this turn.</strong>
-      <p>The turn needs a stored request blob and a recorded usage before a plan can be built.</p>
+    <div v-else class="cr-empty">
+      <p class="cr-empty__title">这一轮没有修复计划</p>
+      <p class="cr-empty__body">
+        要生成计划，得先存下请求体、并且拿到 provider 的 usage。
+      </p>
     </div>
   </div>
 </template>
 
 <style scoped>
-.repair-panel {
-  padding: 16px;
-  overflow: auto;
+.repair {
+  padding: var(--cr-space-4);
 }
 
-.kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
-  margin-bottom: 18px;
+.repair__unknown {
+  font-size: var(--cr-text-md);
+  color: var(--cr-text-faint);
 }
 
-.kpi {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 12px;
+.repair__family {
+  font-size: var(--cr-text-lg);
 }
 
-.kpi-label {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--text-faint);
-  margin-bottom: 6px;
-}
-
-.kpi-value {
-  font-family: var(--mono);
-  font-size: 19px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.kpi-value.accent {
-  color: var(--accent);
-}
-
-.kpi-value.amber {
-  color: var(--amber);
-}
-
-.kpi-sub {
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--text-faint);
-}
-
-.section {
-  margin-bottom: 18px;
-}
-
-.section-title {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--text-faint);
-  margin-bottom: 8px;
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-2);
 }
 
 .action {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 12px;
-  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 13px;
+  background: var(--cr-bg-raised);
+  border: 1px solid var(--cr-border);
+  border-radius: var(--cr-radius-md);
 }
 
-.action.blocked {
-  opacity: 0.7;
+.action--blocked {
+  background: var(--cr-bg-sunken);
+  border-style: dashed;
 }
 
-.action-head {
+.action__head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 6px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
-.kind {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.risk {
-  font-size: 10px;
-  padding: 2px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  color: var(--text-dim);
-}
-
-.risk-none {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-}
-
-.risk-medium {
-  color: var(--amber);
-  border-color: color-mix(in srgb, var(--amber) 40%, transparent);
-}
-
-.risk-blocked {
-  color: var(--text-faint);
-}
-
-.recover {
+.action__gain {
   margin-left: auto;
-  font-size: 12px;
-  color: var(--accent);
+  font-size: var(--cr-text-sm);
+  font-weight: 600;
+  color: var(--cr-accent);
 }
 
-.summary {
-  font-size: 13px;
-  color: var(--text);
-  margin-bottom: 4px;
+.action__summary {
+  font-size: var(--cr-text-sm);
+  line-height: 1.65;
 }
 
-.detail,
-.blocker {
-  font-size: 12px;
+.action__detail {
+  font-size: var(--cr-text-xs);
+  line-height: 1.7;
+  color: var(--cr-text-dim);
+}
+
+.action__path {
+  align-self: flex-start;
+  padding: 1px 6px;
+  font-size: var(--cr-text-xs);
+  background: var(--cr-bg-sunken);
+  border: 1px solid var(--cr-border-subtle);
+  border-radius: var(--cr-radius-xs);
+}
+
+.action__risk {
+  font-size: var(--cr-text-2xs);
+  color: var(--cr-text-faint);
+}
+
+.action__blocker {
+  padding: 6px 8px;
+  font-size: var(--cr-text-xs);
   line-height: 1.6;
-  color: var(--text-dim);
-}
-
-.blocker {
-  color: var(--amber);
-}
-
-.path {
-  margin-top: 6px;
-  font-size: 11px;
-  color: var(--text-faint);
+  color: var(--cr-danger);
+  background: var(--cr-danger-soft);
+  border: 1px solid var(--cr-danger-border);
+  border-radius: var(--cr-radius-xs);
 }
 
 .lines {
-  margin: 0;
-  padding-left: 16px;
-  font-size: 12px;
-  line-height: 1.7;
-  color: var(--text-dim);
-}
-
-.footnote {
-  margin-top: 12px;
-  font-size: 11px;
-  line-height: 1.6;
-  color: var(--text-faint);
-}
-
-.empty {
-  padding: 24px;
-  color: var(--text-dim);
-  font-size: 13px;
-}
-
-.mono {
-  font-family: var(--mono);
+  font-size: var(--cr-text-sm);
+  line-height: 1.9;
+  color: var(--cr-text-dim);
 }
 </style>

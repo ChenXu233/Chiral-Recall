@@ -1,176 +1,159 @@
 <script setup lang="ts">
 import type { CauseSummary } from '../types';
+import { causeTerm, promptKindTerm } from '../lib/labels';
+import { formatInt, formatPercent, formatTokens } from '../lib/format';
 
 defineProps<{
   summary: CauseSummary | null;
 }>();
 
-function label(reason: string): string {
-  return reason.replace(/_/g, ' ');
-}
-
-function kindLabel(kind?: string): string {
-  return kind ? kind.replace(/_/g, ' ') : '—';
-}
-
-function share(wasted: number, total: number): string {
-  return total > 0 ? `${Math.round((wasted / total) * 100)}%` : '—';
+function share(wasted: number, total: number): number | null {
+  return total > 0 ? wasted / total : null;
 }
 </script>
 
 <template>
-  <div class="cause-ranking">
+  <div class="causes">
     <template v-if="summary && summary.observed_turns > 0">
-      <div class="cause-headline">
-        <span class="wasted">{{ summary.wasted_tokens.toLocaleString() }}</span>
-        wasted prompt tokens across
-        <b>{{ summary.miss_turns }}</b> miss and
-        <b>{{ summary.partial_hit_turns }}</b> partial-hit turns
-        <span class="muted">
-          ({{ summary.hit_turns }} full hit, {{ summary.first_turn_turns }} first turn,
-          {{ summary.no_usage_turns }} without usage)
-        </span>
+      <div class="lede">
+        <span class="lede__num cr-num">{{ formatInt(summary.wasted_tokens) }}</span>
+        <div class="lede__text">
+          <p>个 prompt token 没被缓存复用。</p>
+          <p class="lede__sub">
+            来自 {{ summary.miss_turns }} 轮未命中、{{ summary.partial_hit_turns }} 轮部分命中；
+            另有 {{ summary.hit_turns }} 轮完整命中、{{ summary.first_turn_turns }} 轮首轮、
+            {{ summary.no_usage_turns }} 轮没有 usage。
+          </p>
+        </div>
       </div>
-      <table class="cause-table">
+
+      <table class="cr-table">
         <thead>
           <tr>
-            <th>Cause</th>
-            <th>Prompt diff</th>
-            <th>Turns</th>
-            <th>Wasted tokens</th>
-            <th>Share</th>
+            <th>成因</th>
+            <th>prompt 变化</th>
+            <th class="num">轮次</th>
+            <th class="num">浪费 token</th>
+            <th>占比</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="bucket in summary.buckets" :key="bucket.reason + '|' + (bucket.prompt_kind || '')">
             <td>
-              <span class="reason" :class="'reason-' + bucket.reason">{{ label(bucket.reason) }}</span>
+              <div class="cell-cause">
+                <span class="cr-chip cr-chip--mono">{{ bucket.reason }}</span>
+                <span class="cell-cause__label">{{ causeTerm(bucket.reason).short }}</span>
+              </div>
             </td>
-            <td class="kind">{{ kindLabel(bucket.prompt_kind) }}</td>
-            <td>{{ bucket.turns }}</td>
-            <td>{{ bucket.wasted_tokens.toLocaleString() }}</td>
-            <td>{{ share(bucket.wasted_tokens, summary.wasted_tokens) }}</td>
+            <td>
+              <span v-if="bucket.prompt_kind" class="cr-chip cr-chip--mono">
+                {{ promptKindTerm(bucket.prompt_kind).short }}
+              </span>
+              <span v-else class="cr-faint">—</span>
+            </td>
+            <td class="num cr-num">{{ bucket.turns }}</td>
+            <td class="num cr-num is-warn">{{ formatInt(bucket.wasted_tokens) }}</td>
+            <td>
+              <div class="share">
+                <span class="share__bar">
+                  <span :style="{ width: formatPercent(share(bucket.wasted_tokens, summary.wasted_tokens)) }"></span>
+                </span>
+                <span class="share__num cr-num">{{ formatPercent(share(bucket.wasted_tokens, summary.wasted_tokens)) }}</span>
+              </div>
+            </td>
           </tr>
         </tbody>
       </table>
-      <p class="note">
-        Wasted = prompt tokens the provider did not serve from cache. First turns and turns
-        without usage are excluded from the waste total; a partial hit wastes only its uncached tail.
+
+      <p class="cr-note">
+        浪费 = provider 没从缓存里给的 prompt token。首轮与没有 usage 的轮次不计入合计；
+        部分命中只算没命中的那一段尾巴。共 {{ formatTokens(summary.wasted_tokens) }} token。
       </p>
     </template>
-    <div v-else class="empty">
-      No usage-backed turns yet; causes cannot be ranked.
+
+    <div v-else class="cr-empty">
+      <p class="cr-empty__title">还没有能排名的成因</p>
+      <p class="cr-empty__body">
+        成因排名依赖 provider 返回的 usage。流式请求记得带
+        <code>stream_options: {"include_usage": true}</code>，否则这一轮只会是「无 usage」。
+      </p>
     </div>
   </div>
 </template>
 
 <style scoped>
-.cause-ranking {
-  padding: 16px;
-  overflow: auto;
+.causes {
+  padding: var(--cr-space-4);
 }
 
-.cause-headline {
-  font-size: 13px;
-  color: #c9d1d9;
-  margin-bottom: 14px;
-  line-height: 1.5;
+.lede {
+  display: flex;
+  align-items: baseline;
+  gap: var(--cr-space-3);
+  margin-bottom: var(--cr-space-4);
 }
 
-.cause-headline .wasted {
-  font-family: monospace;
-  font-size: 18px;
+.lede__num {
+  font-size: var(--cr-text-2xl);
   font-weight: 700;
-  color: #f85149;
-  margin-right: 4px;
+  line-height: 1;
+  color: var(--cr-danger);
 }
 
-.cause-headline .muted {
-  color: #8b949e;
+.lede__text p {
+  font-size: var(--cr-text-md);
 }
 
-.cause-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
+.lede__sub {
+  margin-top: 4px;
+  font-size: var(--cr-text-xs);
+  color: var(--cr-text-dim);
 }
 
-.cause-table th {
-  text-align: left;
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: #8b949e;
-  padding: 6px 8px;
-  border-bottom: 1px solid #30363d;
+.num {
+  text-align: right;
+  white-space: nowrap;
 }
 
-.cause-table td {
-  padding: 6px 8px;
-  border-bottom: 1px solid #21262d;
-  color: #c9d1d9;
+.cell-cause {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.cause-table td.kind {
-  font-family: monospace;
-  color: #8b949e;
+.cell-cause__label {
+  font-size: var(--cr-text-xs);
+  color: var(--cr-text-dim);
 }
 
-.reason {
-  font-family: monospace;
-  font-size: 11px;
-  padding: 2px 6px;
-  border-radius: 3px;
-  background: #30363d55;
-  color: #8b949e;
+.share {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-2);
+  min-width: 120px;
 }
 
-.reason.reason-hit {
-  background: #23863633;
-  color: #3fb950;
+.share__bar {
+  flex: 1;
+  height: 4px;
+  overflow: hidden;
+  background: var(--cr-bg-sunken);
+  border-radius: var(--cr-radius-pill);
 }
 
-.reason.reason-partial_hit {
-  background: #d2992233;
-  color: #d29922;
+.share__bar span {
+  display: block;
+  height: 100%;
+  background: var(--cr-danger);
+  border-radius: var(--cr-radius-pill);
 }
 
-.reason.reason-provider_side {
-  background: #a371f733;
-  color: #bc8cff;
+.share__num {
+  font-size: var(--cr-text-xs);
+  color: var(--cr-text-dim);
 }
 
-.reason.reason-first_turn,
-.reason.reason-no_usage,
-.reason.reason-unknown {
-  background: #30363d55;
-  color: #8b949e;
-}
-
-.reason.reason-suffix_changed,
-.reason.reason-mid_history_changed,
-.reason.reason-system_changed,
-.reason.reason-tools_order_changed,
-.reason.reason-tools_definition_changed,
-.reason.reason-model_changed,
-.reason.reason-cache_control_changed,
-.reason.reason-tool_choice_changed,
-.reason.reason-dynamic_content {
-  background: #da363333;
-  color: #f85149;
-}
-
-.note {
-  margin-top: 12px;
-  font-size: 11px;
-  color: #8b949e;
-  line-height: 1.5;
-}
-
-.empty {
-  color: #8b949e;
-  text-align: center;
-  padding: 32px;
-  font-size: 14px;
+.is-warn {
+  color: var(--cr-warn);
 }
 </style>

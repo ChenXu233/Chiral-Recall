@@ -1,10 +1,25 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Chiral-Recall Dashboard</title>
+    <meta name="color-scheme" content="light dark" />
+    <title>Chiral-Recall · 前缀缓存诊断</title>
+    <!-- 主题必须在首屏绘制前定下来，否则暗色用户会看到一次白闪。 -->
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('cr-theme');
+          var dark = saved === 'dark' || (saved !== 'light' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (saved === 'light' || saved === 'dark') {
+            document.documentElement.setAttribute('data-theme', saved);
+          }
+          document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

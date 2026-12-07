@@ -63,15 +63,15 @@ LLM 提供商通常只复用从 prompt 开头开始的连续 token 前缀：
 | 请求前缀 DAG / 分支 | ✅ 已实现 |
 | DeepSeek 缓存单元模型（request_end / output_end / common_prefix / fixed_interval） | ✅ 四种单元均已实现；fixed_interval 默认关闭，按校准建议开启 |
 | 预测命中 vs actual 校准 | ✅ 每 turn 记录预测单元，聚合 observed / MAE / bias / 分单元类型 / block 对齐 |
-| prompt-visible diff / 最早分歧 | ✅ API + Dashboard `Prompt` Tab |
+| prompt-visible diff / 最早分歧 | ✅ API + Dashboard `prompt 变化` Tab |
 | 成因分类与排名 | ✅ turn 级 `cache_reason`（hit / partial / provider_side / prompt diff）+ `/api/sessions/{id}/causes` |
 | 缓存规则反推 | ✅ 从 usage 反推 block / 最小可缓存长度 / TTL 区间 / 稳定前缀，不猜（`/api/sessions/{id}/cache-rule`、`/api/cache-rule`） |
 | 缓存修复计划 | ✅ 按 provider 族给出排序后的修复动作、语义风险与可回收 token（`/api/turns/{id}/repair-plan`） |
 | 上游身份传播 | ✅ OpenAI `prompt_cache_key`（缺省填充）、xAI `x-grok-conv-id`、Anthropic `diagnostics.previous_message_id`；DeepSeek 不注入 |
 | 客户端会话 alias | ✅ 读取 `X-Chiral-Session-Id` / `X-Client-Session-Id` / `X-Conversation-Id`；append-only 重挂载 + valid/unstable/conflict/fake 质量，缓解 TTL 拆分 |
-| 成本估算 | ✅ `PRICE_*` 配置 + `/api/sessions/{id}/cost` + Dashboard `Cost` Tab（价格为部署方填写，不是官方价） |
+| 成本估算 | ✅ `PRICE_*` 配置 + `/api/sessions/{id}/cost` + Dashboard `花费` Tab（价格为部署方填写，不是官方价） |
 | 安全优化器（S0–S2） | ✅ 已实现；默认 off，S2 会改变语义；baseline TTL 校验 + what-if 预览 |
-| Dashboard 重写 | ✅ 侧栏 + KPI + Turns / Prompt / Causes / Calibration / Optimizer |
+| Dashboard 重写 | ✅ 概览优先的信息层级 + 九视图 + 亮/暗双主题（令牌化 CSS） |
 
 ---
 
@@ -146,7 +146,9 @@ client = Anthropic(base_url="http://localhost:9881")
 
 浏览器打开 `http://localhost:9881/dashboard`。
 
-界面按“会话 → 轮次 → 原因/证据 → 校准/优化”组织：左侧可搜索会话与命中率，右上 KPI，中间 turn 列表，右侧 `Raw vs Prev` / `Prompt` / `Optimizer` / `Causes` / `Calibration` 五个视图。详见 [Dashboard 指南](docs/guide/dashboard.md)。
+界面按“结论 → 证据 → 动作”组织，三步能看到答案：左边选会话 → 默认停在**概览**（一句话判断 + 最大浪费 + 成因画像 + 预测可信度）→ 点某一轮落到能解释它的视图。九个视图收在会话页的标签条里、位置固定（数据没到就置灰并说明缺什么）：概览 / 成因 / 怎么修 / prompt 变化 / 字节 diff / 优化器 / 准确性 / 缓存规则 / 花费。
+
+右上角可切换**跟随系统 / 亮色 / 暗色**，选择记在 `localStorage`。样式全部由 `frontend/src/styles/tokens.css` 的语义令牌驱动，组件只写布局。详见 [Dashboard 指南](docs/guide/dashboard.md)。
 
 ---
 
@@ -181,14 +183,14 @@ client = Anthropic(base_url="http://localhost:9881")
 |---|---|---|
 | `POST` | `/v1/chat/completions` | OpenAI-compatible 诊断入口；响应带 `X-Chiral-Session-Id` |
 | `POST` | `/v1/messages` | Anthropic 诊断入口 |
-| `GET` | `/api/sessions?limit=50&offset=0` | 会话列表（limit 1..200，返回 total；Dashboard 支持加载更多与 Live 刷新） |
+| `GET` | `/api/sessions?limit=50&offset=0` | 会话列表（limit 1..200，返回 total；Dashboard 支持加载更多与 `实时` 刷新） |
 | `GET` | `/api/sessions/{id}` | 会话 + turns |
 | `GET` | `/api/sessions/{id}/calibration` | 预测 vs actual 校准：覆盖率、MAE、bias、分单元类型、block 对齐 |
 | `GET` | `/api/sessions/{id}/causes` | 成因排名：reason + prompt diff 维度、turn 数、wasted tokens |
 | `GET` | `/api/sessions/{id}/cache-rule` | 规则表 + 从 usage 反推的 block / 最小长度 / TTL 区间 / 稳定前缀（标注 declared/inferred，`exact_hits` 表示该 provider 报精确值、不存在 block） |
 | `GET` | `/api/cache-rule?provider=&model=` | 部署级：跨会话合并反推（区间只会收紧） |
 | `GET` | `/api/sessions/{id}/cost` | 按配置价格估算 actual / full / saved / wasted |
-| `GET` | `/api/events?session_id=` | SSE：每完成一轮推送 `{session_id, turn}`，15s 心跳；Dashboard `Live` 使用它 |
+| `GET` | `/api/events?session_id=` | SSE：每完成一轮推送 `{session_id, turn}`，15s 心跳；Dashboard `实时` 使用它 |
 | `GET` | `/swagger.json`（别名 `/openapi.json`） | 内置 OpenAPI 2.0 spec，与 `docs/swagger.json` 同源 |
 | `GET` | `/api/turns/{id}/diff` | turn 间字节 diff；无 diff 时返回 `null` |
 | `GET` | `/api/turns/{id}/prompt-diff` | prompt-visible diff + 最早分歧；无上一轮时返回 `null` |

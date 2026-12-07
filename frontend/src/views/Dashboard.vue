@@ -1,1063 +1,874 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import type {
-  Session,
-  SessionDetail,
-  DiffResult,
-  PromptDiffResult,
-  Calibration,
-  CauseSummary,
-  CostResponse,
-  CacheRuleResponse,
-  RepairPlanResponse,
-} from '../types';
-import {
-  client,
-  fetchCalibration,
-  fetchCauses,
-  fetchCost,
-  fetchOptimizedDiff,
-  fetchPromptDiff,
-  fetchSessions,
-  fetchCacheRule,
-  fetchRepairPlan,
-} from '../api/client';
-import SessionList from '../components/SessionList.vue';
-import TurnTimeline from '../components/TurnTimeline.vue';
+import { computed } from 'vue';
+import { useDashboard, type TabId } from '../composables/useDashboard';
+import { useTheme } from '../composables/useTheme';
+import { clientQualityTerm, promptKindTerm } from '../lib/labels';
+import { formatAgo, formatMoney, formatPercent, formatTokens } from '../lib/format';
+import ThemeToggle from '../components/ThemeToggle.vue';
+import SessionSidebar from '../components/SessionSidebar.vue';
+import TurnList from '../components/TurnList.vue';
+import OverviewPanel from '../components/OverviewPanel.vue';
 import DiffViewer from '../components/DiffViewer.vue';
 import PromptDiffViewer from '../components/PromptDiffViewer.vue';
-import CauseRanking from '../components/CauseRanking.vue';
 import OptimizerPreview from '../components/OptimizerPreview.vue';
+import CauseRanking from '../components/CauseRanking.vue';
 import CalibrationPanel from '../components/CalibrationPanel.vue';
 import CostPanel from '../components/CostPanel.vue';
 import CacheRulePanel from '../components/CacheRulePanel.vue';
 import RepairPlanPanel from '../components/RepairPlanPanel.vue';
+import EmptyState from '../components/EmptyState.vue';
 
-type TabId = 'raw' | 'prompt' | 'optimizer' | 'causes' | 'calibration' | 'cost' | 'rule' | 'repair';
+const dash = useDashboard();
+useTheme();
 
-const sessions = ref<Session[]>([]);
-const sessionsTotal = ref(0);
-const sessionsError = ref('');
-const loadingSessions = ref(false);
-const live = ref(false);
-const selectedSessionId = ref('');
-const sessionDetail = ref<SessionDetail | null>(null);
-const sessionError = ref('');
-const loadingSession = ref(false);
-const selectedTurnNumber = ref(0);
-const diff = ref<DiffResult | null>(null);
-const optimizedDiff = ref<DiffResult | null>(null);
-const promptDiff = ref<PromptDiffResult | null>(null);
-const calibration = ref<Calibration | null>(null);
-const causeSummary = ref<CauseSummary | null>(null);
-const cost = ref<CostResponse | null>(null);
-const cacheRule = ref<CacheRuleResponse | null>(null);
-const repairPlan = ref<RepairPlanResponse | null>(null);
-const loadingDiff = ref(false);
-const activeTab = ref<TabId>('calibration');
+const {
+  sessions,
+  sessionsTotal,
+  sessionsError,
+  loadingSessions,
+  loadingMore,
+  hasMore,
+  selectedSessionId,
+  sessionDetail,
+  sessionError,
+  loadingSession,
+  session,
+  turns,
+  selectedTurnNumber,
+  selectedTurn,
+  calibration,
+  causeSummary,
+  cost,
+  cacheRule,
+  diff,
+  optimizedDiff,
+  promptDiff,
+  repairPlan,
+  loadingTurn,
+  turnError,
+  activeTab,
+  live,
+  hitRate,
+  cachedRatio,
+  wastedTokens,
+} = dash;
 
-let sessionToken = 0;
-let turnToken = 0;
+interface TabDef {
+  id: TabId;
+  label: string;
+  hint: string;
+  /** 数据没到时置灰而不是消失：标签位置固定，用户才会形成肌肉记忆。 */
+  ready: boolean;
+  /** 置灰时告诉用户差什么 */
+  blocker?: string;
+}
 
-const session = computed(() => sessionDetail.value?.session ?? null);
-const turns = computed(() => sessionDetail.value?.turns ?? []);
-const selectedTurn = computed(
-  () => turns.value.find((turn) => turn.turn_number === selectedTurnNumber.value) ?? null,
-);
-
-const hitRate = computed(() => {
-  const value = session.value;
-  if (!value) return null;
-  const total = value.cache_hits + value.cache_misses;
-  return total > 0 ? value.cache_hits / total : null;
+/**
+ * 标签按「要回答的问题」排列，不按后端接口排列。
+ * 第一个永远是这个会话现在什么状况，后面是往下追证据的路径。
+ */
+const tabs = computed<TabDef[]>(() => {
+  const hasTurn = selectedTurnNumber.value > 0;
+  const needTurn = hasTurn ? undefined : '先在上面选一轮';
+  return [
+    {
+      id: 'overview',
+      label: '概览',
+      hint: '这个会话现在什么情况、损失在哪里、下一步看哪一轮',
+      ready: true,
+    },
+    {
+      id: 'causes',
+      label: '成因',
+      hint: '按浪费 token 排名的未命中原因，以及每类各占多少',
+      ready: !!causeSummary.value,
+      blocker: '这个会话还没有可用于排名的轮次',
+    },
+    {
+      id: 'repair',
+      label: '怎么修',
+      hint: '这一轮能做什么、能回收多少，以及哪些动作做不成',
+      ready: !!repairPlan.value,
+      blocker: needTurn ?? '这一轮没有修复计划（缺少请求体或 usage）',
+    },
+    {
+      id: 'prompt',
+      label: 'prompt 变化',
+      hint: '模型实际看到的内容从哪里开始不一样',
+      ready: !!promptDiff.value,
+      blocker: needTurn ?? '这一轮没有 prompt 对比',
+    },
+    {
+      id: 'raw',
+      label: '字节 diff',
+      hint: '原始 JSON 的字节差异。这是证据层，通常不是原因',
+      ready: hasTurn,
+      blocker: needTurn,
+    },
+    {
+      id: 'optimizer',
+      label: '优化器',
+      hint: '试算 S1 / S2 会怎么改这一轮；预览不会向上游发请求',
+      ready: hasTurn,
+      blocker: needTurn,
+    },
+    {
+      id: 'calibration',
+      label: '准确性',
+      hint: '本地预测 vs provider 实测，误差有多大、还能不能信',
+      ready: !!calibration.value && calibration.value.observed_turns > 0,
+      blocker: '还没有带 usage 的轮次可以校准',
+    },
+    {
+      id: 'rule',
+      label: '缓存规则',
+      hint: '这个 provider 的缓存到底怎么切分、保留多久',
+      ready: !!cacheRule.value,
+      blocker: '这个会话还没有足够轮次反推规则',
+    },
+    {
+      id: 'cost',
+      label: '花费',
+      hint: '按部署方配置的单价估算的金额，不是账单',
+      ready: !!cost.value?.enabled,
+      blocker: '没有配置 PRICE_* 单价',
+    },
+  ];
 });
 
-const cachedRatio = computed(() => {
-  const value = session.value;
-  if (!value || value.input_tokens <= 0) return null;
-  return value.cached_input_tokens / value.input_tokens;
+/** 当前 tab 若被数据变化挤掉，退回概览，不停在空壳上。 */
+const currentTab = computed(() => {
+  const found = tabs.value.find((tab) => tab.id === activeTab.value && tab.ready);
+  return found ? found.id : 'overview';
 });
 
-const wastedTokens = computed(() => {
-  const value = session.value;
-  if (!value) return 0;
-  return Math.max(value.input_tokens - value.cached_input_tokens, 0);
+const activeTabDef = computed(() => tabs.value.find((tab) => tab.id === currentTab.value) ?? null);
+
+const activeHint = computed(() => activeTabDef.value?.hint ?? '');
+
+const orderedTurns = computed(() => [...turns.value].sort((a, b) => a.turn_number - b.turn_number));
+
+const turnPosition = computed(() => {
+  if (selectedTurnNumber.value === 0) return '';
+  const index = orderedTurns.value.findIndex((t) => t.turn_number === selectedTurnNumber.value);
+  return index >= 0 ? `第 ${index + 1} / ${orderedTurns.value.length} 轮` : '';
 });
 
-const hasMore = computed(() => sessions.value.length < sessionsTotal.value);
+const canStepBack = computed(() => {
+  if (selectedTurnNumber.value === 0) return orderedTurns.value.length > 0;
+  const index = orderedTurns.value.findIndex((t) => t.turn_number === selectedTurnNumber.value);
+  return index > 0;
+});
 
-let eventSource: EventSource | undefined;
-let fallbackTimer: ReturnType<typeof setInterval> | undefined;
-let listRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+const canStepForward = computed(() => {
+  if (selectedTurnNumber.value === 0) return false;
+  const index = orderedTurns.value.findIndex((t) => t.turn_number === selectedTurnNumber.value);
+  return index >= 0 && index < orderedTurns.value.length - 1;
+});
 
-watch(live, (enabled) => {
-  if (enabled) {
-    connectEvents();
+const clientChip = computed(() => {
+  const quality = session.value?.client_quality;
+  if (!quality || quality === 'absent') return null;
+  return clientQualityTerm(quality);
+});
+
+function openTab(tab: 'causes' | 'calibration' | 'cost'): void {
+  activeTab.value = tab;
+}
+
+/**
+ * 从概览里点某一轮，落到真正能解释它的地方：先看怎么修，其次看 prompt 哪里变了，
+ * 都没有才退回字节 diff。停在概览等于让用户自己再找一遍。
+ */
+async function openTurn(turnNumber: number): Promise<void> {
+  await dash.selectTurn(turnNumber);
+  if (repairPlan.value && repairPlan.value.plan.recoverable_tokens > 0) {
+    activeTab.value = 'repair';
+  } else if (promptDiff.value) {
+    activeTab.value = 'prompt';
+  } else if (diff.value) {
+    activeTab.value = 'raw';
   } else {
-    disconnectEvents();
+    activeTab.value = 'overview';
   }
-});
-onUnmounted(disconnectEvents);
-
-function connectEvents() {
-  disconnectEvents();
-  eventSource = new EventSource('/api/events');
-  eventSource.addEventListener('turn', (message) => {
-    try {
-      const payload = JSON.parse((message as MessageEvent).data) as { session_id?: string };
-      scheduleTurnRefresh(payload.session_id ?? '');
-    } catch {
-      // Ignore malformed events; the next one will resync.
-    }
-  });
-  eventSource.onopen = () => stopFallbackPolling();
-  eventSource.onerror = () => startFallbackPolling();
-  startFallbackPolling();
-}
-
-function disconnectEvents() {
-  if (eventSource) {
-    eventSource.close();
-    eventSource = undefined;
-  }
-  stopFallbackPolling();
-  if (listRefreshTimer) {
-    clearTimeout(listRefreshTimer);
-    listRefreshTimer = undefined;
-  }
-}
-
-function startFallbackPolling() {
-  if (fallbackTimer) return;
-  fallbackTimer = setInterval(() => {
-    void refreshSessions();
-  }, 15000);
-}
-
-function stopFallbackPolling() {
-  if (fallbackTimer) {
-    clearInterval(fallbackTimer);
-    fallbackTimer = undefined;
-  }
-}
-
-function scheduleTurnRefresh(sessionID: string) {
-  if (sessionID && sessionID === selectedSessionId.value) {
-    void refreshSelectedSession();
-  }
-  if (listRefreshTimer) clearTimeout(listRefreshTimer);
-  listRefreshTimer = setTimeout(() => {
-    void refreshSessions();
-  }, 500);
-}
-
-async function refreshSelectedSession() {
-  const id = selectedSessionId.value;
-  if (!id) return;
-  const token = ++sessionToken;
-  try {
-    const { data, error } = await client.GET('/api/sessions/{id}', {
-      params: { path: { id } },
-    });
-    if (token !== sessionToken || error) return;
-    sessionDetail.value = data as SessionDetail;
-    const [calib, causes, spend] = await Promise.all([
-      fetchCalibration(id),
-      fetchCauses(id),
-      fetchCost(id),
-    ]);
-    if (token !== sessionToken) return;
-    calibration.value = calib;
-    causeSummary.value = causes;
-    cost.value = spend;
-    if (
-      selectedTurnNumber.value > 0 &&
-      !turns.value.some((turn) => turn.turn_number === selectedTurnNumber.value)
-    ) {
-      selectedTurnNumber.value = 0;
-    }
-  } catch {
-    // Keep the current view; EventSource will reconnect and the next turn
-    // event will retry.
-  }
-}
-
-onMounted(() => {
-  void loadSessions(true);
-});
-
-function mergeUnique(existing: Session[], incoming: Session[]): Session[] {
-  const seen = new Set(existing.map((item) => item.id));
-  return [...existing, ...incoming.filter((item) => !seen.has(item.id))];
-}
-
-async function loadSessions(reset = false) {
-  if (loadingSessions.value) return;
-  loadingSessions.value = true;
-  try {
-    const offset = reset ? 0 : sessions.value.length;
-    const data = await fetchSessions(50, offset);
-    sessions.value = reset ? data.sessions : mergeUnique(sessions.value, data.sessions);
-    sessionsTotal.value = data.total;
-    sessionsError.value = '';
-  } catch {
-    sessionsError.value = 'Failed to load sessions. Is the proxy running?';
-    if (reset) {
-      sessions.value = [];
-      sessionsTotal.value = 0;
-    }
-  } finally {
-    loadingSessions.value = false;
-  }
-}
-
-function loadMore() {
-  void loadSessions(false);
-}
-
-async function refreshSessions() {
-  try {
-    const data = await fetchSessions(Math.min(200, Math.max(50, sessions.value.length)), 0);
-    sessions.value = data.sessions;
-    sessionsTotal.value = data.total;
-    sessionsError.value = '';
-  } catch {
-    // Keep the current list on a transient refresh failure.
-  }
-}
-
-function resetTurnViews() {
-  diff.value = null;
-  optimizedDiff.value = null;
-  promptDiff.value = null;
-  repairPlan.value = null;
-}
-
-async function onSessionSelect(id: string) {
-  const token = ++sessionToken;
-  turnToken++;
-  selectedSessionId.value = id;
-  selectedTurnNumber.value = 0;
-  resetTurnViews();
-  calibration.value = null;
-  cacheRule.value = null;
-  repairPlan.value = null;
-  causeSummary.value = null;
-  cost.value = null;
-  sessionError.value = '';
-  loadingSession.value = true;
-  try {
-    const { data, error } = await client.GET('/api/sessions/{id}', {
-      params: { path: { id } },
-    });
-    if (token !== sessionToken) return;
-    if (error) {
-      sessionDetail.value = null;
-      sessionError.value = 'Session could not be loaded.';
-      return;
-    }
-    sessionDetail.value = data as SessionDetail;
-
-    const [calib, causes, spend, rule] = await Promise.all([
-      fetchCalibration(id),
-      fetchCauses(id),
-      fetchCost(id),
-      fetchCacheRule(id),
-    ]);
-    if (token !== sessionToken) return;
-    calibration.value = calib;
-    causeSummary.value = causes;
-    cost.value = spend;
-    cacheRule.value = rule;
-    activeTab.value =
-      causes && causes.wasted_tokens > 0
-        ? 'causes'
-        : calib && calib.observed_turns > 0
-          ? 'calibration'
-          : 'causes';
-  } catch (err) {
-    if (token !== sessionToken) return;
-    sessionDetail.value = null;
-    sessionError.value = err instanceof Error ? err.message : 'Session could not be loaded.';
-  } finally {
-    if (token === sessionToken) loadingSession.value = false;
-  }
-}
-
-async function onTurnSelect(turnNumber: number) {
-  const token = ++turnToken;
-  selectedTurnNumber.value = turnNumber;
-  resetTurnViews();
-  loadingDiff.value = true;
-  const turnId = `${selectedSessionId.value}_${turnNumber}`;
-  try {
-    const [rawResponse, prompt, optimized, repair] = await Promise.all([
-      client.GET('/api/turns/{id}/diff', { params: { path: { id: turnId } } }),
-      fetchPromptDiff(selectedSessionId.value, turnNumber),
-      fetchOptimizedDiff(selectedSessionId.value, turnNumber),
-      fetchRepairPlan(selectedSessionId.value, turnNumber),
-    ]);
-    if (token !== turnToken) return;
-    diff.value = (rawResponse.data as DiffResult | undefined) ?? null;
-    promptDiff.value = prompt;
-    optimizedDiff.value = optimized;
-    repairPlan.value = repair;
-    // A turn with a repairable miss is the most actionable thing on screen, so
-    // it wins over the diff views; those stay one click away.
-    if (repair && repair.plan.recoverable_tokens > 0) {
-      activeTab.value = 'repair';
-    } else if (prompt && !prompt.prompt_equal) {
-      activeTab.value = 'prompt';
-    } else if (optimized) {
-      activeTab.value = 'optimizer';
-    } else {
-      activeTab.value = 'raw';
-    }
-  } catch {
-    if (token === turnToken) {
-      diff.value = null;
-      promptDiff.value = null;
-      optimizedDiff.value = null;
-    }
-  } finally {
-    if (token === turnToken) loadingDiff.value = false;
-  }
-}
-
-function percent(value: number | null | undefined): string {
-  if (value === null || value === undefined) return '—';
-  return `${Math.round(value * 100)}%`;
-}
-
-function formatTokens(value: number | null | undefined): string {
-  const n = value ?? 0;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return `${Math.round(n)}`;
-}
-
-function formatMoney(value: number | undefined): string {
-  const currency = cost.value?.pricing.currency || 'USD';
-  const n = value ?? 0;
-  const digits = n === 0 ? 2 : n < 0.01 ? 6 : 4;
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency,
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  }).format(n);
-}
-
-function timeAgo(value: string): string {
-  const then = new Date(value).getTime();
-  if (Number.isNaN(then)) return '';
-  const seconds = Math.max(0, Math.floor((Date.now() - then) / 1000));
-  if (seconds < 60) return `${seconds}s ago`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-  return `${Math.floor(seconds / 86400)}d ago`;
 }
 </script>
 
 <template>
-  <div class="dashboard">
-    <aside class="sidebar">
-      <div class="brand">
-        <span class="logo">CR</span>
-        <div>
-          <div class="brand-name">Chiral-Recall</div>
-          <div class="brand-sub">prefix cache diagnostics</div>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar__brand">
+        <span class="topbar__logo" aria-hidden="true">CR</span>
+        <div class="topbar__titles">
+          <h1 class="topbar__name">Chiral-Recall</h1>
+          <p class="topbar__tag">查清楚每一次前缀缓存为什么没命中</p>
         </div>
       </div>
 
-      <div class="sidebar-label">
-        Sessions
-        <span class="count">{{ sessions.length }}<template v-if="sessionsTotal > sessions.length"> / {{ sessionsTotal }}</template></span>
-        <label class="live" title="Stream new turns over SSE and refresh sessions">
+      <div class="topbar__actions">
+        <label class="live" :title="live ? '正在通过 SSE 接收新轮次' : '打开后自动接收新轮次'">
           <input v-model="live" type="checkbox" />
-          Live
+          <span class="live__dot" :class="{ 'is-on': live }"></span>
+          实时
         </label>
+        <ThemeToggle />
       </div>
+    </header>
 
-      <SessionList
+    <div class="app__body">
+      <SessionSidebar
         :sessions="sessions"
+        :total="sessionsTotal"
         :selected-id="selectedSessionId"
         :has-more="hasMore"
         :loading="loadingSessions"
-        @select="onSessionSelect"
-        @load-more="loadMore"
+        :loading-more="loadingMore"
+        @select="dash.selectSession"
+        @load-more="dash.loadMoreSessions"
       />
 
-      <div class="sidebar-foot">
-        <span class="dot"></span>
-        Predictions are local; provider usage is the truth.
-      </div>
-    </aside>
+      <main class="workspace">
+        <div v-if="sessionsError" class="banner banner--error">{{ sessionsError }}</div>
 
-    <main class="main">
-      <div v-if="sessionsError" class="banner error">{{ sessionsError }}</div>
+        <EmptyState
+          v-if="!sessionDetail"
+          step="第 1 步 · 选一个会话"
+          title="左边还没有选中任何会话"
+        >
+          <p class="prose">
+            Chiral-Recall 拦在 OpenAI 兼容 / Anthropic 端点前面，把每一轮请求里
+            <strong>模型到底看到了什么</strong>记下来，然后告诉你缓存为什么没接上。
+          </p>
+          <ol class="steps">
+            <li>
+              把客户端的 <code>base_url</code> 指向本代理（默认
+              <code>http://localhost:9881/v1</code>），发一次请求。
+            </li>
+            <li>左侧列表出现会话后，点进去。</li>
+            <li>点某一行轮次，右侧就会给出成因、prompt 变化和可执行的修复建议。</li>
+          </ol>
+          <p class="prose prose--dim">
+            一条重要约定：<strong>本地预测只是预测</strong>，实际命中一律看 provider 返回的
+            usage；两者矛盾时，界面会显示误差，而不是藏起来。
+          </p>
+        </EmptyState>
 
-      <header v-if="session" class="session-header">
-        <div class="session-title">
-          <div class="session-id" :title="session.id">{{ session.id }}</div>
-          <div class="session-meta">
-            <span class="chip provider">{{ session.provider }}</span>
-            <span class="chip model">{{ session.model }}</span>
-            <span
-              v-if="session.client_quality && session.client_quality !== 'absent'"
-              class="chip client"
-              :class="'client-' + session.client_quality"
-              :title="`client aliases: ${session.client_aliases ?? 0}, conflicts: ${session.client_conflicts ?? 0}`"
-            >client id {{ session.client_quality }}</span>
-            <span class="muted">updated {{ timeAgo(session.updated_at) }}</span>
-          </div>
-        </div>
-
-        <div class="kpis">
-          <div class="kpi">
-            <span class="kpi-label">Hit rate</span>
-            <span class="kpi-value accent">{{ percent(hitRate) }}</span>
-            <span class="kpi-sub">
-              {{ session.cache_hits }} hit · {{ session.cache_misses }} miss ·
-              {{ session.cache_unknown }} unknown
-            </span>
-          </div>
-          <div class="kpi">
-            <span class="kpi-label">Cached tokens</span>
-            <span class="kpi-value">{{ formatTokens(session.cached_input_tokens) }}</span>
-            <span class="kpi-sub">
-              of {{ formatTokens(session.input_tokens) }} prompt
-              <template v-if="cachedRatio !== null"> · {{ percent(cachedRatio) }}</template>
-            </span>
-          </div>
-          <div class="kpi">
-            <span class="kpi-label">Wasted</span>
-            <span class="kpi-value warn">{{ formatTokens(wastedTokens) }}</span>
-            <span class="kpi-sub">prompt tokens not served from cache</span>
-          </div>
-          <div class="kpi">
-            <span class="kpi-label">Turns</span>
-            <span class="kpi-value">{{ session.turn_count }}</span>
-            <span class="kpi-sub">
-              {{ selectedTurn ? `viewing #${selectedTurn.turn_number}` : 'select a turn' }}
-            </span>
-          </div>
-          <div v-if="cost?.enabled" class="kpi">
-            <span class="kpi-label">Cost saved</span>
-            <span class="kpi-value green">{{ formatMoney(cost.session.saved) }}</span>
-            <span class="kpi-sub">actual {{ formatMoney(cost.session.actual) }} vs uncached</span>
-          </div>
-        </div>
-      </header>
-
-      <div v-if="sessionError" class="banner error">{{ sessionError }}</div>
-
-      <section v-if="sessionDetail" class="workspace">
-        <aside class="turns-column">
-          <div class="column-head">
-            Turns
-            <span class="count">{{ turns.length }}</span>
-            <span class="hint">newest first</span>
-          </div>
-          <TurnTimeline
-            :turns="turns"
-            :selected-turn="selectedTurnNumber"
-            @select="onTurnSelect"
-          />
-        </aside>
-
-        <section class="detail-column">
-          <div class="detail-head">
-            <div class="detail-title">
-              <template
-                v-if="activeTab === 'causes' || activeTab === 'calibration'
-                  || activeTab === 'cost' || activeTab === 'rule'"
-              >
-                <span>Session</span>
-                <span class="muted">
-                  {{ activeTab === 'causes' ? 'cause ranking'
-                    : activeTab === 'cost' ? 'approximate cost'
-                    : activeTab === 'rule' ? 'cache rule and inference'
-                    : 'prediction calibration' }}
-                </span>
-              </template>
-              <template v-else-if="selectedTurn">
-                Turn <span class="mono">#{{ selectedTurn.turn_number }}</span>
-                <span class="muted">{{ selectedTurn.diff_type || '—' }}</span>
-              </template>
-              <template v-else>
-                <span class="muted">Select a turn to inspect its prompt</span>
-              </template>
-            </div>
-            <div v-if="calibration && calibration.observed_turns > 0" class="mini">
-              predicted {{ percent(calibration.predicted_hit_rate) }} ·
-              actual {{ percent(calibration.actual_hit_rate) }} ·
-              MAE {{ formatTokens(calibration.mean_abs_error_tokens) }} tok
-            </div>
-          </div>
-
-          <nav class="tabs">
-            <button
-              v-if="selectedTurnNumber > 0"
-              class="tab"
-              :class="{ active: activeTab === 'raw' }"
-              @click="activeTab = 'raw'"
-            >Raw vs Prev</button>
-            <button
-              v-if="promptDiff"
-              class="tab"
-              :class="{ active: activeTab === 'prompt' }"
-              @click="activeTab = 'prompt'"
-            >Prompt</button>
-            <button
-              v-if="selectedTurnNumber > 0"
-              class="tab"
-              :class="{ active: activeTab === 'optimizer' }"
-              @click="activeTab = 'optimizer'"
-            >Optimizer</button>
-            <button
-              v-if="causeSummary"
-              class="tab"
-              :class="{ active: activeTab === 'causes' }"
-              @click="activeTab = 'causes'"
-            >Causes</button>
-            <button
-              v-if="calibration"
-              class="tab"
-              :class="{ active: activeTab === 'calibration' }"
-              @click="activeTab = 'calibration'"
-            >Calibration</button>
-            <button
-              v-if="cacheRule"
-              class="tab"
-              :class="{ active: activeTab === 'rule' }"
-              @click="activeTab = 'rule'"
-            >Rule</button>
-            <button
-              v-if="selectedTurnNumber > 0"
-              class="tab"
-              :class="{ active: activeTab === 'repair' }"
-              @click="activeTab = 'repair'"
-            >Repair</button>
-            <button
-              v-if="cost?.enabled"
-              class="tab"
-              :class="{ active: activeTab === 'cost' }"
-              @click="activeTab = 'cost'"
-            >Cost</button>
-          </nav>
-
-          <div class="tab-body">
-            <div v-if="activeTab === 'raw' && selectedTurnNumber > 0" class="panel fill">
-              <DiffViewer :diff="diff" :loading="loadingDiff" />
-            </div>
-
-            <div v-else-if="activeTab === 'prompt' && promptDiff" class="panel fill">
-              <PromptDiffViewer :diff="promptDiff" :loading="loadingDiff" />
-            </div>
-
-            <div v-else-if="activeTab === 'optimizer' && selectedTurnNumber > 0" class="panel scroll">
-              <div v-if="optimizedDiff" class="applied-note">
-                This request was actually optimized. Raw vs optimized body:
+        <template v-else-if="session">
+          <section class="session-head">
+            <div class="session-head__row">
+              <div class="session-head__id">
+                <span class="session-head__label">会话</span>
+                <code class="session-head__hash" :title="session.id">{{ session.id }}</code>
               </div>
-              <DiffViewer v-if="optimizedDiff" :diff="optimizedDiff" :loading="false" />
-              <OptimizerPreview
-                :session-id="selectedSessionId"
-                :turn-number="selectedTurnNumber"
+              <div class="session-head__meta">
+                <span class="cr-chip cr-chip--accent">{{ session.provider }}</span>
+                <span class="cr-chip cr-chip--mono">{{ session.model }}</span>
+                <span v-if="clientChip" class="cr-chip" :class="`cr-chip--${clientChip.tone}`" :title="clientChip.hint">
+                  {{ clientChip.short }}
+                </span>
+                <span class="session-head__when">更新于 {{ formatAgo(session.updated_at) }}</span>
+              </div>
+            </div>
+
+            <div class="cr-kpis session-head__kpis">
+              <div class="cr-kpi">
+                <span class="cr-kpi__label">命中率</span>
+                <span
+                  class="cr-kpi__value"
+                  :class="hitRate === null ? '' : hitRate >= 0.7 ? 'cr-kpi__value--ok' : hitRate >= 0.3 ? 'cr-kpi__value--warn' : 'cr-kpi__value--danger'"
+                >{{ formatPercent(hitRate) }}</span>
+                <span class="cr-kpi__sub">
+                  {{ session.cache_hits }} 命中 · {{ session.cache_misses }} 未命中 ·
+                  {{ session.cache_unknown }} 无数据
+                </span>
+              </div>
+              <div class="cr-kpi">
+                <span class="cr-kpi__label">命中 token</span>
+                <span class="cr-kpi__value">{{ formatTokens(session.cached_input_tokens) }}</span>
+                <span class="cr-kpi__sub">
+                  共 {{ formatTokens(session.input_tokens) }} prompt
+                  <template v-if="cachedRatio !== null"> · {{ formatPercent(cachedRatio) }}</template>
+                </span>
+              </div>
+              <div class="cr-kpi">
+                <span class="cr-kpi__label">浪费 token</span>
+                <span class="cr-kpi__value cr-kpi__value--warn">{{ formatTokens(wastedTokens) }}</span>
+                <span class="cr-kpi__sub">没被缓存复用的 prompt</span>
+              </div>
+              <div class="cr-kpi">
+                <span class="cr-kpi__label">轮次</span>
+                <span class="cr-kpi__value">{{ session.turn_count }}</span>
+                <span class="cr-kpi__sub">{{ turnPosition || '还没选中某一轮' }}</span>
+              </div>
+              <div v-if="cost?.enabled" class="cr-kpi">
+                <span class="cr-kpi__label">缓存省下</span>
+                <span class="cr-kpi__value cr-kpi__value--ok">
+                  {{ formatMoney(cost.session.saved, cost.pricing.currency) }}
+                </span>
+                <span class="cr-kpi__sub">实际 {{ formatMoney(cost.session.actual, cost.pricing.currency) }}</span>
+              </div>
+            </div>
+          </section>
+
+          <div v-if="sessionError" class="banner banner--error">{{ sessionError }}</div>
+          <div v-if="turnError" class="banner banner--warn">{{ turnError }}</div>
+
+          <section class="split">
+            <div class="turns-col">
+              <div class="turns-col__head">
+                <span class="turns-col__title">轮次</span>
+                <span class="turns-col__count cr-num">{{ turns.length }}</span>
+                <span class="turns-col__hint">最新的在最上面</span>
+              </div>
+              <TurnList
+                :turns="turns"
+                :selected-turn="selectedTurnNumber"
+                @select="dash.selectTurn"
               />
             </div>
 
-            <div v-else-if="activeTab === 'causes' && causeSummary" class="panel scroll">
-              <CauseRanking :summary="causeSummary" />
-            </div>
+            <div class="detail">
+              <nav class="tabs" aria-label="视图">
+                <button
+                  v-for="tab in tabs"
+                  :key="tab.id"
+                  class="tab"
+                  :class="{ 'is-active': currentTab === tab.id, 'is-disabled': !tab.ready }"
+                  :disabled="!tab.ready"
+                  :title="tab.ready ? tab.hint : tab.blocker"
+                  :aria-current="currentTab === tab.id"
+                  @click="activeTab = tab.id"
+                >
+                  {{ tab.label }}
+                </button>
 
-            <div v-else-if="activeTab === 'calibration'" class="panel scroll">
-              <CalibrationPanel :calibration="calibration" />
-            </div>
+                <div class="tabs__nav">
+                  <span v-if="selectedTurn" class="tabs__turn">
+                    第 <b class="cr-num">{{ selectedTurn.turn_number }}</b> 轮
+                    <span v-if="promptDiff" class="cr-chip cr-chip--mono">
+                      {{ promptKindTerm(promptDiff.kind).short }}
+                    </span>
+                  </span>
+                  <span v-else class="tabs__turn cr-faint">未选中轮次</span>
+                  <button
+                    class="cr-btn cr-btn--ghost cr-btn--icon"
+                    :disabled="!canStepBack"
+                    title="上一轮"
+                    @click="dash.stepTurn(-1)"
+                  >‹</button>
+                  <button
+                    class="cr-btn cr-btn--ghost cr-btn--icon"
+                    :disabled="!canStepForward"
+                    title="下一轮"
+                    @click="dash.stepTurn(1)"
+                  >›</button>
+                </div>
+              </nav>
 
-            <div v-else-if="activeTab === 'rule'" class="panel scroll">
-              <CacheRulePanel :rule="cacheRule" />
-            </div>
+              <p class="tabs__hint">{{ activeHint }}</p>
 
-            <div v-else-if="activeTab === 'repair' && selectedTurnNumber > 0" class="panel scroll">
-              <RepairPlanPanel :plan="repairPlan" />
-            </div>
+              <div class="panel">
+                <div v-if="loadingSession || loadingTurn" class="panel__loading">
+                  <span class="spinner"></span>
+                  正在读取…
+                </div>
 
-            <div v-else-if="activeTab === 'cost' && cost" class="panel scroll">
-              <CostPanel :cost="cost" />
-            </div>
+                <template v-else>
+                  <OverviewPanel
+                    v-if="currentTab === 'overview'"
+                    :session="session"
+                    :turns="turns"
+                    :causes="causeSummary"
+                    :calibration="calibration"
+                    :cost="cost"
+                    @open-turn="openTurn"
+                    @open-tab="openTab"
+                  />
 
-            <div v-else class="panel empty-state">
-              <p>Select a turn to inspect its raw, prompt-visible, or optimizer diff.</p>
-            </div>
-          </div>
-        </section>
-      </section>
+                  <div v-else-if="currentTab === 'causes'" class="panel__scroll">
+                    <CauseRanking :summary="causeSummary" />
+                  </div>
 
-      <section v-else class="welcome">
-        <div class="welcome-card">
-          <div class="welcome-kicker">DeepSeek-style prefix caching</div>
-          <h1>Know why a cache hit or miss happened.</h1>
-          <p>
-            Chiral-Recall sits in front of an OpenAI-compatible or Anthropic endpoint and records
-            the prompt-visible facts behind every turn.
-          </p>
-          <ul>
-            <li><strong>Hit / miss / unknown</strong> — provider usage, never guessed.</li>
-            <li><strong>Why</strong> — earliest prompt divergence, provider-side misses, wasted tokens.</li>
-            <li><strong>Prediction calibration</strong> — what the local unit model expected vs what was cached.</li>
-            <li><strong>Optimizer preview</strong> — inspect S1/S2 rewrites before enabling them.</li>
-          </ul>
-          <p class="muted">
-            Pick a session on the left. Start by pointing a client at this proxy; diagnostics are
-            recorded as turns arrive.
-          </p>
-        </div>
-      </section>
-    </main>
+                  <div v-else-if="currentTab === 'repair'" class="panel__scroll">
+                    <RepairPlanPanel :plan="repairPlan" />
+                  </div>
+
+                  <div v-else-if="currentTab === 'prompt'" class="panel__fill">
+                    <PromptDiffViewer :diff="promptDiff" :loading="false" />
+                  </div>
+
+                  <div v-else-if="currentTab === 'raw'" class="panel__fill">
+                    <DiffViewer
+                      :diff="diff"
+                      :loading="false"
+                      empty-hint="这一轮没有可用的字节 diff。"
+                    />
+                  </div>
+
+                  <div v-else-if="currentTab === 'optimizer'" class="panel__fill">
+                    <OptimizerPreview
+                      :session-id="selectedSessionId"
+                      :turn-number="selectedTurnNumber"
+                      :applied-diff="optimizedDiff"
+                    />
+                  </div>
+
+                  <div v-else-if="currentTab === 'calibration'" class="panel__scroll">
+                    <CalibrationPanel :calibration="calibration" />
+                  </div>
+
+                  <div v-else-if="currentTab === 'rule'" class="panel__scroll">
+                    <CacheRulePanel :rule="cacheRule" />
+                  </div>
+
+                  <div v-else-if="currentTab === 'cost'" class="panel__scroll">
+                    <CostPanel :cost="cost" />
+                  </div>
+
+                  <div v-else class="cr-placeholder">
+                    先在上面选一轮，再看它的证据。
+                  </div>
+                </template>
+              </div>
+            </div>
+          </section>
+        </template>
+
+        <div v-else-if="loadingSession" class="cr-placeholder">正在打开会话…</div>
+      </main>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.dashboard {
+.app {
   display: flex;
+  flex-direction: column;
   height: 100vh;
   overflow: hidden;
-  background: var(--bg);
+  background: var(--cr-bg);
 }
 
-.sidebar {
-  width: 300px;
-  flex: 0 0 300px;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  background: var(--bg-panel);
-  border-right: 1px solid var(--border);
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 16px;
-  border-bottom: 1px solid var(--border);
-}
-
-.logo {
-  width: 32px;
-  height: 32px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  background: linear-gradient(135deg, var(--accent), var(--purple));
-  color: #06101c;
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.brand-name {
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: 0.2px;
-}
-
-.brand-sub {
-  font-size: 10px;
-  color: var(--text-faint);
-  letter-spacing: 0.3px;
-}
-
-.sidebar-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 16px 4px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.7px;
-  text-transform: uppercase;
-  color: var(--text-faint);
-}
-
-.live {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  text-transform: none;
-  color: var(--text-dim);
-  cursor: pointer;
-}
-
-.live input {
-  accent-color: var(--accent);
-  margin: 0;
-}
-
-.count {
-  font-family: var(--mono);
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.07);
-  color: var(--text-dim);
-}
-
-.sidebar-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 16px;
-  border-top: 1px solid var(--border);
-  font-size: 10px;
-  line-height: 1.5;
-  color: var(--text-faint);
-}
-
-.dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--green);
-  flex: 0 0 auto;
-}
-
-.main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.banner {
-  padding: 10px 18px;
-  font-size: 12px;
-}
-
-.banner.error {
-  background: var(--red-soft);
-  color: var(--red);
-  border-bottom: 1px solid var(--border);
-}
-
-.session-header {
-  padding: 16px 20px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-panel);
-}
-
-.session-title {
-  display: flex;
-  align-items: baseline;
-  gap: 14px;
-  flex-wrap: wrap;
-  margin-bottom: 14px;
-}
-
-.session-id {
-  font-family: var(--mono);
-  font-size: 14px;
-  font-weight: 600;
-  word-break: break-all;
-}
-
-.session-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.chip {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.3px;
-  text-transform: uppercase;
-  padding: 2px 7px;
-  border-radius: 999px;
-}
-
-.chip.provider {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.chip.model {
-  background: var(--green-soft);
-  color: var(--green);
-  text-transform: none;
-}
-
-.chip.client {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text-dim);
-  text-transform: none;
-}
-
-.chip.client-valid {
-  background: var(--green-soft);
-  color: var(--green);
-}
-
-.chip.client-unstable {
-  background: var(--amber-soft);
-  color: var(--amber);
-}
-
-.chip.client-conflict,
-.chip.client-fake {
-  background: var(--red-soft);
-  color: var(--red);
-}
-
-.muted {
-  color: var(--text-dim);
-  font-size: 11px;
-}
-
-.kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 10px;
-}
-
-.kpi {
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg-elevated);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.kpi-label {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  color: var(--text-faint);
-}
-
-.kpi-value {
-  font-family: var(--mono);
-  font-size: 20px;
-  font-weight: 600;
-}
-
-.kpi-value.accent {
-  color: var(--accent);
-}
-
-.kpi-value.warn {
-  color: var(--amber);
-}
-
-.kpi-value.green {
-  color: var(--green);
-}
-
-.kpi-sub {
-  font-size: 10px;
-  color: var(--text-dim);
-}
-
-.workspace {
-  flex: 1;
-  display: flex;
-  min-height: 0;
-}
-
-.turns-column {
-  width: 300px;
-  flex: 0 0 300px;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-right: 1px solid var(--border);
-  background: var(--bg-panel);
-}
-
-.column-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  border-bottom: 1px solid var(--border);
-  color: var(--text-dim);
-}
-
-.column-head .hint {
-  margin-left: auto;
-  font-size: 10px;
-  font-weight: 400;
-  color: var(--text-faint);
-}
-
-.detail-column {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.detail-head {
+/* ---------- 顶栏 ---------- */
+.topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 18px;
-  border-bottom: 1px solid var(--border);
-  min-height: 44px;
+  gap: var(--cr-space-4);
+  flex: 0 0 var(--cr-topbar-h);
+  padding: 0 var(--cr-space-4) 0 var(--cr-space-3);
+  background: var(--cr-bg-panel);
+  border-bottom: 1px solid var(--cr-border);
 }
 
-.detail-title {
-  font-size: 13px;
+.topbar__brand {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-2);
+  min-width: 0;
+}
+
+.topbar__logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  font-family: var(--cr-font-mono);
+  font-size: var(--cr-text-xs);
+  font-weight: 700;
+  color: var(--cr-on-accent);
+  background: linear-gradient(135deg, var(--cr-accent), var(--cr-violet));
+  border-radius: var(--cr-radius-sm);
+}
+
+.topbar__titles {
+  min-width: 0;
+}
+
+.topbar__name {
+  font-size: var(--cr-text-base);
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.topbar__tag {
+  font-size: var(--cr-text-2xs);
+  color: var(--cr-text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-3);
+}
+
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--cr-text-xs);
+  font-weight: 600;
+  color: var(--cr-text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+
+.live input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.live__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--cr-border-strong);
+  transition: background var(--cr-dur-fast), box-shadow var(--cr-dur-fast);
+}
+
+.live__dot.is-on {
+  background: var(--cr-ok);
+  box-shadow: 0 0 0 3px var(--cr-ok-soft);
+}
+
+.live input:focus-visible + .live__dot {
+  box-shadow: var(--cr-focus-ring);
+}
+
+/* ---------- 主体 ---------- */
+.app__body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.app__body > :first-child {
+  flex: 0 0 var(--cr-sidebar-w);
+  width: var(--cr-sidebar-w);
+}
+
+.workspace {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.banner {
+  padding: 8px 16px;
+  font-size: var(--cr-text-sm);
+  border-bottom: 1px solid var(--cr-border);
+}
+
+.banner--error {
+  color: var(--cr-danger);
+  background: var(--cr-danger-soft);
+}
+
+.banner--warn {
+  color: var(--cr-warn);
+  background: var(--cr-warn-soft);
+}
+
+/* ---------- 会话头 ---------- */
+.session-head {
+  flex: 0 0 auto;
+  padding: var(--cr-space-3) var(--cr-space-4);
+  background: var(--cr-bg-panel);
+  border-bottom: 1px solid var(--cr-border);
+}
+
+.session-head__row {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--cr-space-3);
+}
+
+.session-head__id {
   display: flex;
   align-items: baseline;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 
-.mono {
-  font-family: var(--mono);
+.session-head__label {
+  font-size: var(--cr-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--cr-text-faint);
 }
 
-.mini {
-  font-family: var(--mono);
-  font-size: 10px;
-  color: var(--text-dim);
+.session-head__hash {
+  font-size: var(--cr-text-md);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.session-head__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.session-head__when {
+  font-size: var(--cr-text-xs);
+  color: var(--cr-text-faint);
+}
+
+.session-head__kpis {
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+}
+
+/* ---------- 分栏 ---------- */
+.split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.turns-col {
+  display: flex;
+  flex: 0 0 var(--cr-turns-w);
+  width: var(--cr-turns-w);
+  flex-direction: column;
+  min-height: 0;
+  background: var(--cr-bg-panel);
+  border-right: 1px solid var(--cr-border);
+}
+
+.turns-col__head {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-2);
+  padding: var(--cr-space-2) var(--cr-space-3);
+  border-bottom: 1px solid var(--cr-border);
+}
+
+.turns-col__title {
+  font-size: var(--cr-text-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--cr-text-faint);
+}
+
+.turns-col__count {
+  font-size: var(--cr-text-2xs);
+  padding: 0 6px;
+  color: var(--cr-text-dim);
+  background: var(--cr-bg-sunken);
+  border-radius: var(--cr-radius-pill);
+}
+
+.turns-col__hint {
+  margin-left: auto;
+  font-size: var(--cr-text-2xs);
+  color: var(--cr-text-faint);
+}
+
+.detail {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ---------- 标签 ---------- */
 .tabs {
   display: flex;
+  align-items: center;
   gap: 2px;
-  padding: 6px 12px 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-panel);
+  padding: 0 var(--cr-space-3);
   overflow-x: auto;
+  background: var(--cr-bg-panel);
+  border-bottom: 1px solid var(--cr-border);
 }
 
 .tab {
-  padding: 8px 10px;
-  font-size: 11px;
+  padding: 10px 10px;
+  font-size: var(--cr-text-sm);
   font-weight: 600;
-  letter-spacing: 0.2px;
-  color: var(--text-dim);
+  color: var(--cr-text-dim);
+  white-space: nowrap;
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
   cursor: pointer;
-  white-space: nowrap;
+  transition: color var(--cr-dur-fast), border-color var(--cr-dur-fast);
 }
 
 .tab:hover {
-  color: var(--text);
+  color: var(--cr-text);
 }
 
-.tab.active {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
+.tab.is-active {
+  color: var(--cr-accent);
+  border-bottom-color: var(--cr-accent);
 }
 
-.tab-body {
-  flex: 1;
-  min-height: 0;
+.tab.is-disabled {
+  color: var(--cr-text-faint);
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.tab.is-disabled:hover {
+  color: var(--cr-text-faint);
+}
+
+.tabs__nav {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: var(--cr-space-1);
+  margin-left: auto;
+  padding-left: var(--cr-space-3);
+}
+
+.tabs__turn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--cr-text-xs);
+  color: var(--cr-text-dim);
+  white-space: nowrap;
+}
+
+.tabs__hint {
+  padding: 6px var(--cr-space-4);
+  font-size: var(--cr-text-xs);
+  color: var(--cr-text-faint);
+  background: var(--cr-bg-panel);
+  border-bottom: 1px solid var(--cr-border-subtle);
 }
 
 .panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+}
+
+.panel__scroll {
   flex: 1;
   min-height: 0;
-}
-
-.panel.fill {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.panel.scroll {
   overflow: auto;
 }
 
-.applied-note {
-  padding: 10px 16px;
-  font-size: 11px;
-  color: var(--text-dim);
-  border-bottom: 1px solid var(--border);
-}
-
-.empty-state {
+.panel__fill {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-dim);
-  font-size: 13px;
-}
-
-.welcome {
   flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.panel__loading {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 32px;
+  gap: var(--cr-space-2);
+  flex: 1;
+  font-size: var(--cr-text-sm);
+  color: var(--cr-text-dim);
 }
 
-.welcome-card {
-  max-width: 620px;
-  padding: 30px 32px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--bg-panel);
+.spinner {
+  width: 13px;
+  height: 13px;
+  border: 2px solid var(--cr-border-strong);
+  border-top-color: var(--cr-accent);
+  border-radius: 50%;
+  animation: spin 600ms linear infinite;
 }
 
-.welcome-kicker {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  color: var(--accent);
-  margin-bottom: 10px;
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
-.welcome-card h1 {
-  margin: 0 0 12px;
-  font-size: 24px;
-  font-weight: 650;
-  letter-spacing: -0.2px;
-  line-height: 1.3;
+/* ---------- 首次引导 ---------- */
+.prose {
+  max-width: 62ch;
+  margin-bottom: var(--cr-space-3);
+  font-size: var(--cr-text-base);
+  line-height: 1.8;
+  color: var(--cr-text-dim);
 }
 
-.welcome-card p {
-  margin: 0 0 14px;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--text-dim);
+.prose strong {
+  color: var(--cr-text);
 }
 
-.welcome-card ul {
-  margin: 0 0 16px;
-  padding-left: 18px;
-  font-size: 13px;
-  line-height: 1.9;
-  color: var(--text-dim);
+.prose--dim {
+  margin-top: var(--cr-space-4);
+  font-size: var(--cr-text-sm);
 }
 
-.welcome-card strong {
-  color: var(--text);
-  font-weight: 600;
+.prose code,
+.steps code {
+  padding: 1px 5px;
+  font-size: 0.92em;
+  color: var(--cr-text);
+  background: var(--cr-bg-sunken);
+  border: 1px solid var(--cr-border-subtle);
+  border-radius: var(--cr-radius-xs);
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-2);
+  margin: 0 0 var(--cr-space-4);
+  padding-left: 20px;
+  font-size: var(--cr-text-sm);
+  line-height: 1.8;
+  color: var(--cr-text-dim);
+}
+
+/* ---------- 窄窗口：纵向堆叠，两列表都变成横向滑条 ---------- */
+@media (max-width: 960px) {
+  .app__body {
+    flex-direction: column;
+  }
+
+  .app__body > :first-child {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  .split {
+    flex-direction: column;
+  }
+
+  .turns-col {
+    flex: 0 0 auto;
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--cr-border);
+  }
+
+  .session-head__kpis {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+
+  .tabs__nav {
+    padding-left: var(--cr-space-2);
+  }
 }
 </style>
