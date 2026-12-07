@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { CacheRuleResponse, CacheInference } from '../types';
+import type { CacheInference, CacheRuleResponse } from '../types';
+import { byteSourceLabel, confidenceTerm } from '../lib/labels';
+import { formatDuration, formatInt, formatTokens } from '../lib/format';
 
 const props = defineProps<{
   rule: CacheRuleResponse | null;
@@ -8,233 +10,156 @@ const props = defineProps<{
 
 const inferred = computed<CacheInference | null>(() => props.rule?.inferred ?? null);
 
-const confidence = computed(() => inferred.value?.confidence ?? 'none');
+const confidence = computed(() => confidenceTerm(inferred.value?.confidence));
 
 /**
- * The block is only pinned when exactly one candidate survives. Showing a
- * single number while several divisors are still possible is the kind of
- * false precision this project exists to avoid.
+ * 只剩一个候选时才给出确定值。候选还没收敛却报一个精确数字，
+ * 正是这个项目存在的意义所在的反面。
  */
 const blockLabel = computed(() => {
-  // A provider that reports exact lengths has no block: showing one would be
-  // arithmetic on arbitrary numbers.
-  if (inferred.value?.exact_hits) return 'n/a (exact hits)';
+  if (inferred.value?.exact_hits) return '不适用（provider 报精确值）';
   const divisors = inferred.value?.block_divisors ?? [];
-  if (divisors.length === 0) return 'unknown';
-  if (divisors.length === 1) return `${divisors[0]} tokens`;
-  return `${divisors.join(' / ')} (not pinned down)`;
+  if (divisors.length === 0) return '未知';
+  if (divisors.length === 1) return `${divisors[0]} token`;
+  return `${divisors.join(' / ')}（尚未收敛）`;
 });
 
 const minLabel = computed(() => {
   const info = inferred.value;
-  if (!info) return 'unknown';
+  if (!info) return '未知';
   const lower = info.min_cache_tokens_lower ?? 0;
   const upper = info.min_cache_tokens_upper ?? 0;
-  if (upper === 0) return 'unknown';
-  if (lower > 0) return `${lower} – ${upper} tokens`;
-  return `≤ ${upper} tokens`;
+  if (upper === 0) return '未知';
+  if (lower > 0) return `${lower} – ${upper} token`;
+  return `≤ ${upper} token`;
 });
 
 const ttlLabel = computed(() => {
   const info = inferred.value;
-  if (!info) return 'unknown';
+  if (!info) return '未知';
   const lower = info.ttl_lower_seconds ?? 0;
   const upper = info.ttl_upper_seconds ?? 0;
-  if (lower === 0 && upper === 0) return 'unknown';
-  if (lower > 0 && upper > 0) return `${duration(lower)} – ${duration(upper)}`;
-  if (lower > 0) return `≥ ${duration(lower)}`;
-  return `< ${duration(upper)}`;
+  if (lower === 0 && upper === 0) return '未知';
+  if (lower > 0 && upper > 0) return `${formatDuration(lower)} – ${formatDuration(upper)}`;
+  if (lower > 0) return `≥ ${formatDuration(lower)}`;
+  return `< ${formatDuration(upper)}`;
 });
-
-function duration(seconds: number): string {
-  if (seconds >= 3600) return `${(seconds / 3600).toFixed(1)}h`;
-  if (seconds >= 60) return `${Math.round(seconds / 60)}m`;
-  return `${seconds}s`;
-}
-
-function tokens(value: number | undefined): string {
-  const n = value ?? 0;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return `${n}`;
-}
-
-function sourceTag(source: string | undefined): string {
-  if (source === 'inferred') return 'observed here';
-  if (source === 'declared' || source === 'documented') return 'from docs';
-  return 'unknown';
-}
 </script>
 
 <template>
-  <div class="cache-rule-panel">
+  <div class="rule">
     <template v-if="rule">
-      <div class="kpis">
-        <div class="kpi">
-          <div class="kpi-label">Cache family</div>
-          <div class="kpi-value mono">{{ rule.effective.family }}</div>
-          <div class="kpi-sub">{{ rule.provider }} / {{ rule.model }}</div>
+      <div class="cr-kpis">
+        <div class="cr-kpi">
+          <span class="cr-kpi__label">缓存家族</span>
+          <span class="cr-kpi__value cr-kpi__value--accent rule__family">{{ rule.effective.family }}</span>
+          <span class="cr-kpi__sub">{{ rule.provider }} / {{ rule.model }}</span>
         </div>
-        <div class="kpi">
-          <div class="kpi-label">Block size</div>
-          <div class="kpi-value" :class="{ accent: (inferred?.block_divisors?.length ?? 0) === 1 }">
-            {{ blockLabel }}
-          </div>
-          <div class="kpi-sub">{{ sourceTag(rule.effective.block_source) }}</div>
+        <div class="cr-kpi">
+          <span class="cr-kpi__label">block 大小</span>
+          <span class="cr-kpi__value rule__small">{{ blockLabel }}</span>
+          <span class="cr-kpi__sub">{{ byteSourceLabel(rule.effective.block_source) }}</span>
         </div>
-        <div class="kpi">
-          <div class="kpi-label">Minimum cacheable</div>
-          <div class="kpi-value">{{ minLabel }}</div>
-          <div class="kpi-sub">{{ sourceTag(rule.effective.min_source) }}</div>
+        <div class="cr-kpi">
+          <span class="cr-kpi__label">最小可缓存</span>
+          <span class="cr-kpi__value rule__small">{{ minLabel }}</span>
+          <span class="cr-kpi__sub">{{ byteSourceLabel(rule.effective.min_source) }}</span>
         </div>
-        <div class="kpi">
-          <div class="kpi-label">Retention</div>
-          <div class="kpi-value">{{ ttlLabel }}</div>
-          <div class="kpi-sub">measured, not documented</div>
+        <div class="cr-kpi">
+          <span class="cr-kpi__label">保留期</span>
+          <span class="cr-kpi__value rule__small">{{ ttlLabel }}</span>
+          <span class="cr-kpi__sub">实测反推，不是文档值</span>
         </div>
-        <div class="kpi">
-          <div class="kpi-label">Stable prefix</div>
-          <div class="kpi-value">{{ tokens(inferred?.boundary_tokens) }}</div>
-          <div class="kpi-sub">{{ inferred?.stable_prefix_bytes ?? 0 }} bytes shared</div>
+        <div class="cr-kpi">
+          <span class="cr-kpi__label">稳定前缀</span>
+          <span class="cr-kpi__value">{{ formatTokens(inferred?.boundary_tokens) }}</span>
+          <span class="cr-kpi__sub">{{ formatInt(inferred?.stable_prefix_bytes) }} 字节共用</span>
         </div>
-        <div class="kpi">
-          <div class="kpi-label">Confidence</div>
-          <div class="kpi-value" :class="`conf-${confidence}`">{{ confidence }}</div>
-          <div class="kpi-sub">{{ inferred?.hit_samples ?? 0 }} hits / {{ inferred?.samples ?? 0 }} samples</div>
+        <div class="cr-kpi">
+          <span class="cr-kpi__label">置信度</span>
+          <span class="cr-kpi__value rule__small" :class="`is-${confidence.tone}`">
+            {{ confidence.short }}
+          </span>
+          <span class="cr-kpi__sub">
+            {{ inferred?.hit_samples ?? 0 }} 次命中 / {{ inferred?.samples ?? 0 }} 个样本
+          </span>
         </div>
       </div>
 
-      <div v-if="inferred?.evidence?.length" class="section">
-        <div class="section-title">Evidence</div>
+      <section v-if="inferred?.evidence?.length" class="cr-section">
+        <h3 class="cr-section__title">证据</h3>
         <ul class="lines">
           <li v-for="line in inferred.evidence" :key="line">{{ line }}</li>
         </ul>
-      </div>
+      </section>
 
-      <div v-if="inferred?.warnings?.length" class="section">
-        <div class="section-title">Warnings</div>
-        <ul class="lines warn">
+      <section v-if="inferred?.warnings?.length" class="cr-section">
+        <h3 class="cr-section__title">矛盾之处</h3>
+        <ul class="lines is-warn">
           <li v-for="line in inferred.warnings" :key="line">{{ line }}</li>
         </ul>
-      </div>
+      </section>
 
-      <div class="section">
-        <div class="section-title">Provider notes</div>
+      <section class="cr-section">
+        <h3 class="cr-section__title">provider 侧的规矩</h3>
         <ul class="lines">
           <li v-for="note in rule.effective.notes ?? []" :key="note">{{ note }}</li>
           <li v-if="rule.effective.max_breakpoints > 0">
-            at most {{ rule.effective.max_breakpoints }} breakpoints per request
+            每个请求最多 {{ rule.effective.max_breakpoints }} 个 cache 断点
           </li>
           <li v-if="rule.effective.explicit_markers">
-            nothing is cached without a cache_control marker
+            没有 cache_control 标记就什么都不缓存
           </li>
         </ul>
-      </div>
+      </section>
 
-      <p class="footnote">
-        Numbers marked "observed here" come from this deployment's own usage; numbers marked
-        "from docs" are the provider's published rules. When both exist, the observed value wins.
+      <p class="cr-note">
+        标「本部署实测」的数字来自这台机器记录到的 usage；标「官方文档」的是 provider 公布的规则。
+        两者都有时以实测为准。
       </p>
     </template>
 
-    <div v-else class="empty">
-      <strong>No cache rule available.</strong>
-      <p>The session needs at least one recorded turn before the partition can be described.</p>
+    <div v-else class="cr-empty">
+      <p class="cr-empty__title">还没有缓存规则</p>
+      <p class="cr-empty__body">这个会话至少要先有一轮记录，才谈得上反推缓存分区。</p>
     </div>
   </div>
 </template>
 
 <style scoped>
-.cache-rule-panel {
-  padding: 16px;
-  overflow: auto;
+.rule {
+  padding: var(--cr-space-4);
 }
 
-.kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
-  margin-bottom: 18px;
+.rule__family {
+  font-size: var(--cr-text-lg);
 }
 
-.kpi {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 12px;
+.rule__small {
+  font-size: var(--cr-text-md);
+  line-height: 1.4;
+  word-break: break-word;
 }
 
-.kpi-label {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--text-faint);
-  margin-bottom: 6px;
+.is-ok {
+  color: var(--cr-ok);
 }
 
-.kpi-value {
-  font-family: var(--mono);
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text);
+.is-warn {
+  color: var(--cr-warn);
 }
 
-.kpi-value.accent {
-  color: var(--accent);
-}
-
-.kpi-value.conf-high {
-  color: var(--accent);
-}
-
-.kpi-value.conf-none {
-  color: var(--text-faint);
-}
-
-.kpi-sub {
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--text-faint);
-}
-
-.section {
-  margin-bottom: 16px;
-}
-
-.section-title {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--text-faint);
-  margin-bottom: 8px;
+.is-neutral {
+  color: var(--cr-text-dim);
 }
 
 .lines {
-  margin: 0;
-  padding-left: 16px;
-  font-size: 12px;
-  line-height: 1.7;
-  color: var(--text-dim);
+  font-size: var(--cr-text-sm);
+  line-height: 1.9;
+  color: var(--cr-text-dim);
 }
 
-.lines.warn {
-  color: var(--amber);
-}
-
-.footnote {
-  margin-top: 12px;
-  font-size: 11px;
-  line-height: 1.6;
-  color: var(--text-faint);
-}
-
-.empty {
-  padding: 24px;
-  color: var(--text-dim);
-  font-size: 13px;
-}
-
-.mono {
-  font-family: var(--mono);
+.lines.is-warn {
+  color: var(--cr-warn);
 }
 </style>
