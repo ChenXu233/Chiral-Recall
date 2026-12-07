@@ -247,3 +247,49 @@ func TestPredictWithBlockQuantizesEstimates(t *testing.T) {
 		t.Fatalf("quantization must not round up (%d > %d)", approx.HitTokens, matched.TokenLen)
 	}
 }
+
+// TestQuantizeKeepsTheMinimumExact pins the OpenAI rounding shape: hits above
+// the 1024-token minimum come in 128-token increments, but the first 1024
+// tokens are all-or-nothing, not a block. Rounding the whole estimate instead
+// would report 1152 for a 1151-token prefix — granularity below the minimum
+// that the provider does not have.
+func TestQuantizeKeepsTheMinimumExact(t *testing.T) {
+	cases := []struct{ tokens, block, minimum, want int }{
+		{1150, 128, 1024, 1024},
+		{1151, 128, 1024, 1024}, // naive floor(1151/128)*128 would give 1152
+		{1152, 128, 1024, 1152},
+		{1024, 128, 1024, 1024},
+		{1023, 128, 1024, 0}, // below the minimum nothing is cached at all
+		{1150, 128, 0, 1024}, // no minimum: plain floor rounding to the block
+		{1150, 0, 0, 1150},   // no block: leave the estimate alone
+	}
+	for _, c := range cases {
+		if got := quantize(c.tokens, c.block, c.minimum); got != c.want {
+			t.Fatalf("quantize(%d, %d, %d) = %d, want %d", c.tokens, c.block, c.minimum, got, c.want)
+		}
+	}
+}
+
+// TestPredictWithSkipsQuantizationForExactReporting checks that a provider
+// which reports exact cached lengths never has an estimate rounded: GPT-5.6
+// dropped the 128-token rounding, so applying it would understate a hit.
+func TestPredictWithSkipsQuantizationForExactReporting(t *testing.T) {
+	now := time.Now()
+	store := &memoryStore{units: []*Unit{{
+		UnitID: "u1", Provider: "openai", Model: "gpt-5.6",
+		Kind: KindCommonPrefix, TokenLen: 1150, Bytes: []byte("prompt-text"),
+		CreatedAt: now, ExpiresAt: now.Add(time.Hour), Confidence: Approximate,
+	}}}
+	model := New(store, time.Hour)
+
+	exact := model.PredictWith("openai", "gpt-5.6", []byte("prompt-text"), 1200,
+		Rule{BlockTokens: 128, MinCacheTokens: 1024, ExactHits: true}, now)
+	if exact.HitTokens != 1150 {
+		t.Fatalf("exact reporting must not be quantized, got %d", exact.HitTokens)
+	}
+	quantized := model.PredictWith("openai", "gpt-5.6", []byte("prompt-text"), 1200,
+		Rule{BlockTokens: 128, MinCacheTokens: 1024}, now)
+	if quantized.HitTokens != 1024 {
+		t.Fatalf("a rounding provider must quantize above the minimum, got %d", quantized.HitTokens)
+	}
+}
