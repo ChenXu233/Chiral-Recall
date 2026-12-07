@@ -502,7 +502,7 @@ PromptDiff {
 - 每个 turn 落库 `prompt_diff_kind`、`cache_reason`、`provider_cache_miss_reason`（上游 diagnostics 有就保留原文）；
 - 判定顺序：没有 usage → `no_usage`；actual 命中 → `hit` / `partial_hit`（以 usage 为准，优先于任何 diff）；首轮 → `first_turn`；无 prompt 变化（`identical` / `http_only` / `append_only`）→ `provider_side`；其余按 prompt diff 类型；
 - `GET /api/sessions/{id}/causes` 按 `(reason, prompt_diff_kind)` 聚合 turn 数与 wasted tokens（`prompt_tokens - cached_tokens`）；首轮和无 usage 的 turn 不计入 wasted；
-- Dashboard 的 Causes Tab 按 wasted tokens 排序；turn 卡片直接显示单轮原因，悬停可看 prompt diff 与 provider 自述原因。
+- Dashboard 的「成因」Tab 按 wasted tokens 排序；turn 卡片直接显示单轮原因，悬停可看 prompt diff 与 provider 自述原因。
 
 ### 6.4 字节级证据
 
@@ -558,7 +558,7 @@ PromptDiff {
 - baseline 的 age 必须小于 `UNIT_TTL_SECONDS`，否则拒绝并给出 `baseline unit expired`；
 - baseline 的 `system` / `model` / tool 集合 / `tool_choice` 由优化器再次校验，不匹配就不改写；
 - persist_delay 不做硬门槛（usage 无法证明单元已落盘），在预览里展示 baseline 年龄供判断；
-- `GET /api/turns/{id}/optimizer-preview?mode=s1|s2` 返回 what-if 结果、prompt diff 与 byte diff，Dashboard `Optimizer` Tab 可直接查看；**预览不会向上游发送任何请求**。
+- `GET /api/turns/{id}/optimizer-preview?mode=s1|s2` 返回 what-if 结果、prompt diff 与 byte diff，Dashboard 「优化器」Tab 可直接查看；**预览不会向上游发送任何请求**。
 
 ### 7.5 旧实现的问题
 
@@ -698,10 +698,10 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 | 请求前缀 DAG / 分支 | 已实现（基础版） |
 | 缓存单元模型（request_end / output_end / common_prefix / fixed_interval） | 已实现；fixed_interval 默认关闭，按校准建议开启 |
 | predicted vs actual 校准 | 已实现聚合 API + Dashboard 校准条；记录预测单元类型、MAE、bias、block 对齐 |
-| prompt-visible diff / 最早分歧 | 已实现 API（`/api/turns/{id}/prompt-diff`）+ Dashboard `Prompt` Tab |
+| prompt-visible diff / 最早分歧 | 已实现 API（`/api/turns/{id}/prompt-diff`）+ Dashboard `prompt 变化` Tab |
 | 成因分类与排名 | 已实现：turn 级 `cache_reason` + provider diagnostics；`/api/sessions/{id}/causes` 聚合 wasted tokens |
-| 成本换算 | 已实现：部署方配置 `PRICE_*` 后，`/api/sessions/{id}/cost` 与 Dashboard `Cost` Tab 给出 approximate actual / saved / wasted |
-| 轮次级实时推送 | 已实现：EventHub + `GET /api/events` SSE；Dashboard `Live` 推送新 turn 并刷新会话/校准/成因/成本 |
+| 成本换算 | 已实现：部署方配置 `PRICE_*` 后，`/api/sessions/{id}/cost` 与 Dashboard `花费` Tab 给出 approximate actual / saved / wasted |
+| 轮次级实时推送 | 已实现：EventHub + `GET /api/events` SSE；Dashboard `实时` 推送新 turn 并刷新会话/校准/成因/成本 |
 | 安全优化器（S0–S2） | 已实现；默认 off，S2 显式开启且会改变语义；baseline TTL 校验与 what-if 预览已实现 |
 | 三层身份（session / prefix / client） | 上游传播 + client alias 重挂载与质量标记（valid / unstable / conflict / fake）均已实现 |
 | 缓存规则反推 | 已实现：`internal/cacherule` 规则表 + `internal/reverse` 反推（block 区间、最小长度上下界、TTL 区间、稳定前缀、分词率），带 evidence/warnings；`/api/sessions/{id}/cache-rule` 与 calibration 响应 |
@@ -712,7 +712,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 
 1. **兼容层**：OpenAI-compatible 路由 / 流式 / usage / passthrough / append-only / 统计。
 2. **算法层**：PromptView、请求 DAG、DeepSeek 四种缓存单元、校准聚合（已落地；`fixed_interval` 需显式开启）。
-3. **诊断层**：prompt_diff、最早分歧、cause ranking、成本换算、轮次级 SSE 推送均已实现（API + Dashboard Causes/Cost Tabs + Live）。
+3. **诊断层**：prompt_diff、最早分歧、cause ranking、成本换算、轮次级 SSE 推送均已实现（API + Dashboard 成因/花费 Tab + 实时）。
 4. **优化层**：S0–S2、baseline/unit TTL 校验、what-if 预览（API + Optimizer Tab）已实现；S3 明确不做。
 5. **UI**：已重写 Dashboard（原因 → 证据 → 成本）；后续补成本换算与实时刷新。
 
