@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ChenXu233/Chiral-Recall/docs"
 	"github.com/ChenXu233/Chiral-Recall/frontend"
 	"github.com/ChenXu233/Chiral-Recall/internal/attrib"
 	"github.com/ChenXu233/Chiral-Recall/internal/cache"
@@ -77,6 +78,9 @@ func main() {
 
 	// Initialize dashboard.
 	dashboard := server.NewDashboard(sqliteStore, blobStore)
+	events := server.NewEventHub()
+	proxy.SetEventHub(events)
+	dashboard.SetEventHub(events)
 	dashboard.SetOptimizer(opt, time.Duration(cfg.UnitTTLSeconds)*time.Second)
 	dashboard.SetPricing(cfg.Pricing)
 	if cfg.Pricing.Enabled() {
@@ -95,6 +99,15 @@ func main() {
 	// Register routes via handler with embedded dashboard filesystem.
 	handler := server.NewHandler(proxy, dashboard, http.FS(dashSub))
 	mux := handler.(*http.ServeMux)
+
+	// The hand-maintained spec is embedded; serve the same document the repo
+	// keeps in docs/swagger.json.
+	serveSpec := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(docs.SwaggerJSON)
+	}
+	mux.HandleFunc("/swagger.json", serveSpec)
+	mux.HandleFunc("/openapi.json", serveSpec)
 
 	// Start background TTL cleanup.
 	ttl := time.Duration(cfg.TTLSeconds) * time.Second

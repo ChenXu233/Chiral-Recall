@@ -1,4 +1,4 @@
-.PHONY: build build-frontend build-backend test docker clean generate-api dev
+.PHONY: build build-frontend build-backend test docker clean generate-api docs-check dev
 
 # 一键构建全部
 build: build-frontend build-backend
@@ -23,10 +23,13 @@ docker:
 clean:
 	rm -rf bin/ frontend/dist/ frontend/node_modules/
 
-# 生成 OpenAPI spec + typed client
-generate-api:
-	swag init -g cmd/proxy/main.go -o docs
+# 校验手维护的 OpenAPI spec，并生成前端 typed client
+# docs/swagger.json 是唯一来源；docs/docs.go 只负责 embed 它。
+generate-api: docs-check
 	cd frontend && npm run generate:api
+
+docs-check:
+	go test ./docs
 
 # 开发模式提示
 dev:

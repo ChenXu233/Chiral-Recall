@@ -86,21 +86,101 @@ const wastedTokens = computed(() => {
 
 const hasMore = computed(() => sessions.value.length < sessionsTotal.value);
 
-let liveTimer: ReturnType<typeof setInterval> | undefined;
+let eventSource: EventSource | undefined;
+let fallbackTimer: ReturnType<typeof setInterval> | undefined;
+let listRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+
 watch(live, (enabled) => {
-  if (liveTimer) {
-    clearInterval(liveTimer);
-    liveTimer = undefined;
-  }
   if (enabled) {
-    liveTimer = setInterval(() => {
-      void refreshSessions();
-    }, 5000);
+    connectEvents();
+  } else {
+    disconnectEvents();
   }
 });
-onUnmounted(() => {
-  if (liveTimer) clearInterval(liveTimer);
-});
+onUnmounted(disconnectEvents);
+
+function connectEvents() {
+  disconnectEvents();
+  eventSource = new EventSource('/api/events');
+  eventSource.addEventListener('turn', (message) => {
+    try {
+      const payload = JSON.parse((message as MessageEvent).data) as { session_id?: string };
+      scheduleTurnRefresh(payload.session_id ?? '');
+    } catch {
+      // Ignore malformed events; the next one will resync.
+    }
+  });
+  eventSource.onopen = () => stopFallbackPolling();
+  eventSource.onerror = () => startFallbackPolling();
+  startFallbackPolling();
+}
+
+function disconnectEvents() {
+  if (eventSource) {
+    eventSource.close();
+    eventSource = undefined;
+  }
+  stopFallbackPolling();
+  if (listRefreshTimer) {
+    clearTimeout(listRefreshTimer);
+    listRefreshTimer = undefined;
+  }
+}
+
+function startFallbackPolling() {
+  if (fallbackTimer) return;
+  fallbackTimer = setInterval(() => {
+    void refreshSessions();
+  }, 15000);
+}
+
+function stopFallbackPolling() {
+  if (fallbackTimer) {
+    clearInterval(fallbackTimer);
+    fallbackTimer = undefined;
+  }
+}
+
+function scheduleTurnRefresh(sessionID: string) {
+  if (sessionID && sessionID === selectedSessionId.value) {
+    void refreshSelectedSession();
+  }
+  if (listRefreshTimer) clearTimeout(listRefreshTimer);
+  listRefreshTimer = setTimeout(() => {
+    void refreshSessions();
+  }, 500);
+}
+
+async function refreshSelectedSession() {
+  const id = selectedSessionId.value;
+  if (!id) return;
+  const token = ++sessionToken;
+  try {
+    const { data, error } = await client.GET('/api/sessions/{id}', {
+      params: { path: { id } },
+    });
+    if (token !== sessionToken || error) return;
+    sessionDetail.value = data as SessionDetail;
+    const [calib, causes, spend] = await Promise.all([
+      fetchCalibration(id),
+      fetchCauses(id),
+      fetchCost(id),
+    ]);
+    if (token !== sessionToken) return;
+    calibration.value = calib;
+    causeSummary.value = causes;
+    cost.value = spend;
+    if (
+      selectedTurnNumber.value > 0 &&
+      !turns.value.some((turn) => turn.turn_number === selectedTurnNumber.value)
+    ) {
+      selectedTurnNumber.value = 0;
+    }
+  } catch {
+    // Keep the current view; EventSource will reconnect and the next turn
+    // event will retry.
+  }
+}
 
 onMounted(() => {
   void loadSessions(true);
@@ -293,7 +373,7 @@ function timeAgo(value: string): string {
       <div class="sidebar-label">
         Sessions
         <span class="count">{{ sessions.length }}<template v-if="sessionsTotal > sessions.length"> / {{ sessionsTotal }}</template></span>
-        <label class="live" title="Refresh the session list every 5 seconds">
+        <label class="live" title="Stream new turns over SSE and refresh sessions">
           <input v-model="live" type="checkbox" />
           Live
         </label>

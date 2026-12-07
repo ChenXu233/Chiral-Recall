@@ -43,6 +43,7 @@ type Proxy struct {
 	optimizer        *optimizer.Optimizer
 	units            *cacheunit.Model
 	rules            *ruleCache
+	events           *EventHub
 	identityProvider identity.Provider
 	config           ProxyConfig
 	client           *http.Client
@@ -340,6 +341,11 @@ func (p *Proxy) optimizerMode() optimizer.Mode {
 	return optimizer.ModeOff
 }
 
+// SetEventHub publishes completed turns to SSE subscribers.
+func (p *Proxy) SetEventHub(hub *EventHub) {
+	p.events = hub
+}
+
 // IdentityProvider reports the active upstream identity mechanism, for startup
 // logging and the dashboard.
 func (p *Proxy) IdentityProvider() string {
@@ -575,6 +581,8 @@ func (p *Proxy) backfillTurn(in turnBackfill) {
 	}
 	if err := p.sqlite.AppendTurn(turn); err != nil {
 		log.Printf("append turn %s: %v", turn.ID, err)
+	} else if p.events != nil {
+		p.events.Publish(Event{SessionID: turn.SessionID, Turn: turn})
 	}
 }
 
