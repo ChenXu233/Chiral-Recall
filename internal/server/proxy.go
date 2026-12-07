@@ -16,6 +16,7 @@ import (
 	"github.com/ChenXu233/Chiral-Recall/internal/adapter"
 	"github.com/ChenXu233/Chiral-Recall/internal/attrib"
 	"github.com/ChenXu233/Chiral-Recall/internal/cache"
+	"github.com/ChenXu233/Chiral-Recall/internal/cacherule"
 	"github.com/ChenXu233/Chiral-Recall/internal/cacheunit"
 	"github.com/ChenXu233/Chiral-Recall/internal/cause"
 	"github.com/ChenXu233/Chiral-Recall/internal/clientid"
@@ -41,6 +42,7 @@ type Proxy struct {
 	sqlite           *storage.SQLiteStore
 	optimizer        *optimizer.Optimizer
 	units            *cacheunit.Model
+	rules            *ruleCache
 	identityProvider identity.Provider
 	config           ProxyConfig
 	client           *http.Client
@@ -74,6 +76,7 @@ func NewProxy(
 		sqlite:     sqlite,
 		optimizer:  optimizer,
 		units:      cacheunit.New(sqlite, config.UnitTTL),
+		rules:      newRuleCache(5 * time.Minute),
 		config:     config,
 		client: &http.Client{
 			Transport: &http.Transport{
@@ -163,11 +166,24 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	predictedUnitKind := ""
 	simulatedHit := false
 	if p.units != nil {
-		prediction := p.units.Predict(provider, req.Model, promptBytes, 0, time.Now())
+		// Gate the prediction with the cache rule this deployment actually
+		// observed: predicting a hit below the provider's minimum, or at a
+		// granularity it does not have, would make calibration lie.
+		rule := p.rules.effective(p.sqlite, p.blobs, provider, req.Model, time.Now())
+		prediction := p.units.PredictWith(provider, req.Model, promptBytes, 0, cacheunit.Rule{
+			BlockTokens:    rule.BlockTokens,
+			MinCacheTokens: rule.MinCacheTokens,
+		}, time.Now())
 		predictedHitTokens = prediction.HitTokens
 		predictedUnitID = prediction.UnitID
 		predictedUnitKind = string(prediction.Kind)
 		simulatedHit = prediction.HitTokens > 0
+		if rule.MinSource == cacherule.SourceInferred || rule.BlockSource == cacherule.SourceInferred {
+			// Record where the gate came from so a surprising prediction can be
+			// traced to an inferred rule instead of a documented one.
+			log.Printf("prediction gated by inferred rule: provider=%s model=%s min=%d block=%d",
+				rule.Provider, req.Model, rule.MinCacheTokens, rule.BlockTokens)
+		}
 	} else {
 		// Fallback for tests / legacy wiring: LCP prediction before insertion.
 		simKey := attrib.SerializeRequestCanonical(req)

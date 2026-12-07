@@ -11,7 +11,7 @@ func TestLookupPrecedence(t *testing.T) {
 		{"anthropic", "claude-3-haiku-20240307", 2048, true},
 		{"anthropic", "claude-sonnet-4-5", 1024, true},
 		{"Anthropic", "Claude-3-5-Haiku", 2048, true},
-		{"deepseek", "deepseek-chat", 64, true},
+		{"deepseek", "deepseek-chat", 0, true},
 		{"openai", "gpt-5.6", 1024, true},
 		{"mystery", "whatever", 0, false},
 	}

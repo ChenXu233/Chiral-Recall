@@ -131,16 +131,15 @@ var Rules = []Rule{
 		},
 	},
 	{
-		Provider:       "deepseek",
-		Family:         FamilyPrefixUnit,
-		Model:          "*",
-		MinCacheTokens: 64,
-		MinSource:      SourceDocumented,
-		BlockTokens:    64,
-		BlockSource:    SourceDocumented,
+		Provider: "deepseek",
+		Family:   FamilyPrefixUnit,
+		Model:    "*",
+		// DeepSeek publishes neither a minimum cacheable length nor a block
+		// size; both have to come from observation. Declaring a number here
+		// would gate predictions on a rule the provider never stated.
 		Notes: []string{
 			"cache prefix units are matched whole, not as an arbitrary LCP",
-			"the 64-token granularity is documented but best-effort; observed hits override it",
+			"minimum length and granularity are unpublished; use the inferred bounds",
 		},
 	},
 }
