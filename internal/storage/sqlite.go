@@ -9,6 +9,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/cacheunit"
+	"github.com/ChenXu233/Chiral-Recall/internal/clientid"
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
@@ -72,6 +73,9 @@ func (s *SQLiteStore) migrate() error {
 		cache_hits INTEGER DEFAULT 0,
 		cache_misses INTEGER DEFAULT 0,
 		cache_unknown INTEGER DEFAULT 0,
+		client_quality TEXT DEFAULT 'absent',
+		client_aliases INTEGER DEFAULT 0,
+		client_conflicts INTEGER DEFAULT 0,
 		input_tokens INTEGER DEFAULT 0,
 		output_tokens INTEGER DEFAULT 0,
 		cached_input_tokens INTEGER DEFAULT 0,
@@ -114,6 +118,14 @@ func (s *SQLiteStore) migrate() error {
 		output_tokens INTEGER DEFAULT 0,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);`
+	sessionAliases := `CREATE TABLE IF NOT EXISTS session_aliases (
+		alias_hash TEXT PRIMARY KEY,
+		session_id TEXT NOT NULL,
+		first_seen DATETIME,
+		last_seen DATETIME,
+		sightings INTEGER DEFAULT 1,
+		conflicts INTEGER DEFAULT 0
+	);`
 	cacheUnits := `CREATE TABLE IF NOT EXISTS cache_units (
 		unit_id TEXT PRIMARY KEY,
 		session_id TEXT,
@@ -126,7 +138,7 @@ func (s *SQLiteStore) migrate() error {
 		expires_at DATETIME,
 		confidence TEXT
 	);`
-	for _, stmt := range []string{sessions, turns, requests, cacheUnits} {
+	for _, stmt := range []string{sessions, turns, requests, sessionAliases, cacheUnits} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return err
 		}
@@ -136,6 +148,9 @@ func (s *SQLiteStore) migrate() error {
 	// the PRAGMA check so existing data directories upgrade in place.
 	sessionColumns := [][3]string{
 		{"sessions", "cache_unknown", "INTEGER DEFAULT 0"},
+		{"sessions", "client_quality", "TEXT DEFAULT 'absent'"},
+		{"sessions", "client_aliases", "INTEGER DEFAULT 0"},
+		{"sessions", "client_conflicts", "INTEGER DEFAULT 0"},
 		{"sessions", "input_tokens", "INTEGER DEFAULT 0"},
 		{"sessions", "output_tokens", "INTEGER DEFAULT 0"},
 		{"sessions", "cached_input_tokens", "INTEGER DEFAULT 0"},
@@ -186,6 +201,7 @@ func (s *SQLiteStore) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_requests_session ON requests(session_id, turn_number);`,
 		`CREATE INDEX IF NOT EXISTS idx_requests_parent ON requests(parent_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_cache_units_lookup ON cache_units(provider, model, expires_at);`,
+		`CREATE INDEX IF NOT EXISTS idx_session_aliases_session ON session_aliases(session_id);`,
 	} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return err
@@ -231,11 +247,13 @@ func (s *SQLiteStore) CreateSession(session *types.Session) error {
 	_, err := s.db.Exec(
 		`INSERT OR IGNORE INTO sessions
 		 (id, provider, model, turn_count, cache_hits, cache_misses, cache_unknown,
+		  client_quality, client_aliases, client_conflicts,
 		  input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens,
 		  created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		session.ID, session.Provider, session.Model,
 		session.TurnCount, session.CacheHits, session.CacheMisses, session.CacheUnknown,
+		session.ClientQuality, session.ClientAliases, session.ClientConflicts,
 		session.InputTokens, session.OutputTokens, session.CachedInputTokens, session.CacheCreationInputTokens,
 		now, now,
 	)
@@ -246,6 +264,7 @@ func (s *SQLiteStore) CreateSession(session *types.Session) error {
 func (s *SQLiteStore) GetSession(id string) (*types.Session, error) {
 	row := s.db.QueryRow(
 		`SELECT id, provider, model, turn_count, cache_hits, cache_misses, cache_unknown,
+		        client_quality, client_aliases, client_conflicts,
 		        input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens,
 		        created_at, updated_at
 		 FROM sessions WHERE id = ?`, id,
@@ -254,6 +273,7 @@ func (s *SQLiteStore) GetSession(id string) (*types.Session, error) {
 	err := row.Scan(
 		&session.ID, &session.Provider, &session.Model,
 		&session.TurnCount, &session.CacheHits, &session.CacheMisses, &session.CacheUnknown,
+		&session.ClientQuality, &session.ClientAliases, &session.ClientConflicts,
 		&session.InputTokens, &session.OutputTokens, &session.CachedInputTokens, &session.CacheCreationInputTokens,
 		&session.CreatedAt, &session.UpdatedAt,
 	)
@@ -267,6 +287,7 @@ func (s *SQLiteStore) GetSession(id string) (*types.Session, error) {
 func (s *SQLiteStore) ListSessions(limit, offset int) ([]*types.Session, error) {
 	rows, err := s.db.Query(
 		`SELECT id, provider, model, turn_count, cache_hits, cache_misses, cache_unknown,
+		        client_quality, client_aliases, client_conflicts,
 		        input_tokens, output_tokens, cached_input_tokens, cache_creation_input_tokens,
 		        created_at, updated_at
 		 FROM sessions ORDER BY updated_at DESC LIMIT ? OFFSET ?`,
@@ -283,6 +304,7 @@ func (s *SQLiteStore) ListSessions(limit, offset int) ([]*types.Session, error) 
 		if err := rows.Scan(
 			&session.ID, &session.Provider, &session.Model,
 			&session.TurnCount, &session.CacheHits, &session.CacheMisses, &session.CacheUnknown,
+			&session.ClientQuality, &session.ClientAliases, &session.ClientConflicts,
 			&session.InputTokens, &session.OutputTokens, &session.CachedInputTokens, &session.CacheCreationInputTokens,
 			&session.CreatedAt, &session.UpdatedAt,
 		); err != nil {
@@ -291,6 +313,87 @@ func (s *SQLiteStore) ListSessions(limit, offset int) ([]*types.Session, error) 
 		sessions = append(sessions, session)
 	}
 	return sessions, rows.Err()
+}
+
+// GetAlias returns the session an alias hash currently points at and how many
+// conflicts that alias has seen.
+func (s *SQLiteStore) GetAlias(aliasHash string) (string, int, error) {
+	var sessionID string
+	var conflicts int
+	err := s.db.QueryRow(
+		`SELECT session_id, conflicts FROM session_aliases WHERE alias_hash = ?`, aliasHash,
+	).Scan(&sessionID, &conflicts)
+	return sessionID, conflicts, err
+}
+
+// ObserveAlias records one client-alias sighting for a session and refreshes
+// the session's alias quality counters. Raw alias values are never stored.
+func (s *SQLiteStore) ObserveAlias(aliasHash, sessionID string, now time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var mappedID string
+	var conflicts int
+	err = tx.QueryRow(
+		`SELECT session_id, conflicts FROM session_aliases WHERE alias_hash = ?`, aliasHash,
+	).Scan(&mappedID, &conflicts)
+	switch {
+	case err == sql.ErrNoRows:
+		if _, err := tx.Exec(
+			`INSERT INTO session_aliases (alias_hash, session_id, first_seen, last_seen, sightings, conflicts)
+			 VALUES (?, ?, ?, ?, 1, 0)`,
+			aliasHash, sessionID, now, now,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(
+			`UPDATE sessions SET client_aliases = client_aliases + 1 WHERE id = ?`, sessionID,
+		); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	case mappedID == sessionID:
+		if _, err := tx.Exec(
+			`UPDATE session_aliases SET last_seen = ?, sightings = sightings + 1 WHERE alias_hash = ?`,
+			now, aliasHash,
+		); err != nil {
+			return err
+		}
+	default:
+		// The client reused an alias that belongs to another session. Keep the
+		// original mapping and count the conflict; the attributed session is the
+		// one whose quality is degraded.
+		if _, err := tx.Exec(
+			`UPDATE session_aliases SET last_seen = ?, conflicts = conflicts + 1 WHERE alias_hash = ?`,
+			now, aliasHash,
+		); err != nil {
+			return err
+		}
+	}
+
+	var aliases, aliasConflicts int
+	if err := tx.QueryRow(
+		`SELECT client_aliases FROM sessions WHERE id = ?`, sessionID,
+	).Scan(&aliases); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(
+		`SELECT conflicts FROM session_aliases WHERE alias_hash = ?`, aliasHash,
+	).Scan(&aliasConflicts); err != nil {
+		return err
+	}
+	quality := clientid.DeriveQuality(aliases, aliasConflicts)
+	if _, err := tx.Exec(
+		`UPDATE sessions SET client_conflicts = ?, client_quality = ? WHERE id = ?`,
+		aliasConflicts, quality, sessionID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AppendTurn inserts a new turn and atomically updates the parent session's

@@ -18,6 +18,7 @@ import (
 	"github.com/ChenXu233/Chiral-Recall/internal/cache"
 	"github.com/ChenXu233/Chiral-Recall/internal/cacheunit"
 	"github.com/ChenXu233/Chiral-Recall/internal/cause"
+	"github.com/ChenXu233/Chiral-Recall/internal/clientid"
 	"github.com/ChenXu233/Chiral-Recall/internal/diff"
 	"github.com/ChenXu233/Chiral-Recall/internal/identity"
 	"github.com/ChenXu233/Chiral-Recall/internal/optimizer"
@@ -174,10 +175,26 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		simulatedHit = simMatchLen >= attrib.DefaultThreshold
 	}
 
-	node, isNew, diffType, err := p.attributor.AttributeNode(req)
-	if err != nil {
-		writeProxyError(w, http.StatusInternalServerError, "attribution failed: "+err.Error())
-		return
+	// A client-provided conversation alias can reattach a request after the
+	// radix TTL evicted its session. It is only trusted for append-only
+	// continuations of that session; otherwise normal attribution wins.
+	aliasHash := clientid.Hash(clientid.Extract(r.Header))
+	var node *types.RequestNode
+	var isNew bool
+	var diffType string
+	if aliasHash != "" && p.sqlite != nil {
+		if aliasSessionID, _, err := p.sqlite.GetAlias(aliasHash); err == nil && aliasSessionID != "" {
+			if attached, ok, err := p.attributor.AttributeToSession(req, aliasSessionID); err == nil && ok {
+				node = attached
+			}
+		}
+	}
+	if node == nil {
+		node, isNew, diffType, err = p.attributor.AttributeNode(req)
+		if err != nil {
+			writeProxyError(w, http.StatusInternalServerError, "attribution failed: "+err.Error())
+			return
+		}
 	}
 	sessionID, turnNumber, requestID := node.SessionID, node.TurnNumber, node.RequestID
 	// The local session id is a content hash, so it is safe to echo to the
@@ -194,6 +211,11 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := p.sqlite.CreateSession(session); err != nil {
 			log.Printf("create session %s: %v", sessionID, err)
+		}
+	}
+	if aliasHash != "" && p.sqlite != nil {
+		if err := p.sqlite.ObserveAlias(aliasHash, node.SessionID, time.Now()); err != nil {
+			log.Printf("observe client alias: %v", err)
 		}
 	}
 

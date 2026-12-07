@@ -267,6 +267,12 @@ definitions:
         type: string
       cache_unknown:
         type: integer
+      client_quality:
+        type: string
+      client_aliases:
+        type: integer
+      client_conflicts:
+        type: integer
       input_tokens:
         type: integer
       output_tokens:

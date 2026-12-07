@@ -217,6 +217,12 @@ function timeAgo(value: string): string {
           <div class="session-meta">
             <span class="chip provider">{{ session.provider }}</span>
             <span class="chip model">{{ session.model }}</span>
+            <span
+              v-if="session.client_quality && session.client_quality !== 'absent'"
+              class="chip client"
+              :class="'client-' + session.client_quality"
+              :title="`client aliases: ${session.client_aliases ?? 0}, conflicts: ${session.client_conflicts ?? 0}`"
+            >client id {{ session.client_quality }}</span>
             <span class="muted">updated {{ timeAgo(session.updated_at) }}</span>
           </div>
         </div>
@@ -542,6 +548,28 @@ function timeAgo(value: string): string {
   background: var(--green-soft);
   color: var(--green);
   text-transform: none;
+}
+
+.chip.client {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-dim);
+  text-transform: none;
+}
+
+.chip.client-valid {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.chip.client-unstable {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.chip.client-conflict,
+.chip.client-fake {
+  background: var(--red-soft);
+  color: var(--red);
 }
 
 .muted {

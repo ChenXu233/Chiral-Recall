@@ -187,7 +187,14 @@ Parent 选择顺序：
 - 根节点 ID 即 session id：`cr_s_<base32(HMAC(salt, canonical_root_prompt)[:16])>`。
 - 后续轮次继承根 ID；不因 prefix 变化而改变。
 - `prefix_id` 是当前节点 prompt 的哈希，用于定位“从哪一轮开始分叉”。
-- `client_session_id` 只作为 alias / 质量标记：`absent | valid | unstable | fake | conflict`。
+- `client_session_id` 只作为 alias / 质量标记：`absent | valid | unstable | conflict | fake`。
+
+已实现：
+
+- 从 `X-Chiral-Session-Id`（客户端可回传代理返回的 session id）、`X-Chiral-Client-Session`、`X-Client-Session-Id`、`X-Conversation-Id` 读取 alias；只存 `SHA-256(domain || alias)`，不落原文、不发给上游。
+- attribution 命中 alias 时先尝试**只追加**地挂回该 session（不信任 alias 直接改归属）；挂回失败才走正常 DAG。
+- 质量判定：无 alias = `absent`；同一 session 出现多个 alias = `unstable`；alias 已属于别的 session 且当前请求与它不兼容 = `conflict`；同一 alias 累计 ≥3 次冲突 = `fake`。
+- alias 的作用是缓解 radix TTL 过期后的 session 拆分，**不是**缓存命中判据。
 
 ### 4.4 三阶段 / n-gram 的定位
 
@@ -579,7 +586,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 | prompt-visible diff / 最早分歧 | 已实现 API（`/api/turns/{id}/prompt-diff`）+ Dashboard `Prompt` Tab |
 | 成因分类与排名 | 已实现：turn 级 `cache_reason` + provider diagnostics；`/api/sessions/{id}/causes` 聚合 wasted tokens |
 | 安全优化器（S0–S2） | 已实现；默认 off，S2 显式开启且会改变语义；baseline TTL 校验与 what-if 预览已实现 |
-| 三层身份（session / prefix / client） | 上游传播已实现（OpenAI `prompt_cache_key` / xAI header / Anthropic `previous_message_id`）；client id 质量标记未实现 |
+| 三层身份（session / prefix / client） | 上游传播 + client alias 重挂载与质量标记（valid / unstable / conflict / fake）均已实现 |
 | Dashboard 重写 | 已重写：会话/KPI/轮次 + Raw / Prompt / Optimizer / Causes / Calibration 视图 |
 
 路线：

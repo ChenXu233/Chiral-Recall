@@ -77,6 +77,42 @@ func (a *Attributor) Attribute(req *types.Request) (sessionID string, turnNumber
 	return node.SessionID, node.TurnNumber, isNew, diffType, nil
 }
 
+// AttributeToSession attaches req to an existing session when one of that
+// session's turns is a strict prompt prefix. It is used only for a
+// client-provided alias, so it stays conservative: append-only continuation,
+// no n-gram matching. It never creates a new session.
+func (a *Attributor) AttributeToSession(req *types.Request, sessionID string) (*types.RequestNode, bool, error) {
+	if sessionID == "" || a.nodes == nil {
+		return nil, false, nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	nodes, err := a.nodes.ListSessionNodes(sessionID)
+	if err != nil || len(nodes) == 0 {
+		return nil, false, err
+	}
+	view := promptview.FromRequest(req)
+	for i := len(nodes) - 1; i >= 0; i-- {
+		parent := nodes[i]
+		prevReq, err := a.loadRequest(sessionID, parent.TurnNumber)
+		if err != nil {
+			continue
+		}
+		if !view.AppendOnly(promptview.FromRequest(prevReq)) {
+			continue
+		}
+		turn := a.allocTurn(sessionID, parent.TurnNumber+1)
+		node := a.newNode(sessionID, parent.RequestID, parent.BranchID, turn, view.Hash())
+		node, _, _, err = a.persistNode(req, node, view.Canonical(), false, "")
+		if err != nil {
+			return nil, false, err
+		}
+		return node, true, nil
+	}
+	return nil, false, nil
+}
+
 // AttributeNode places a request in the request-prefix DAG. The prompt view is
 // content-addressed; parent selection prefers an append-only continuation, then
 // the legacy content-set/n-gram fallback for branches, then a new root.

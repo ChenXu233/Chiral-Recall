@@ -6,6 +6,9 @@ export interface Session {
   cache_hits: number;
   cache_misses: number;
   cache_unknown: number;
+  client_quality?: string;
+  client_aliases?: number;
+  client_conflicts?: number;
   input_tokens: number;
   output_tokens: number;
   cached_input_tokens: number;

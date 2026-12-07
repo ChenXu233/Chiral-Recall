@@ -25,6 +25,7 @@
 | **C:N** | provider usage 报告的实际命中 token 数 | 只有它计入账单与命中率 |
 | **diff_type** | 原始 JSON 字节 diff 的分类 | 证据层；`http_only` 不是 miss 原因 |
 | **wasted** | prompt_token - cached_token | 首轮与无 usage 的轮次不计入成因排名 |
+| **client id: valid / unstable / conflict / fake** | 客户端 alias 的质量：稳定、中途换 ID、ID 被别的会话占用、ID 被大量复用 | alias 只用于 append-only 重挂载；不参与命中判定 |
 | **MAE / bias** | 预测与实际命中 token 的绝对误差 / 带符号偏差 | 偏差大时以 usage 为准 |
 
 ## 五个视图
@@ -70,7 +71,7 @@ prompt-visible 分类与最早分歧：
 
 ## 已知限制
 
-- 会话归属依赖本地 radix tree（`TTL_SECONDS`，默认 24h）；暂停超过 TTL 的对话会被拆成新 session。
+- 会话归属依赖本地 radix tree（`TTL_SECONDS`，默认 24h）；暂停超过 TTL 的对话会被拆成新 session。客户端可以带 `X-Client-Session-Id` / `X-Conversation-Id` 等 alias 帮助 append-only 重挂载，但 alias 不保证正确，界面会标质量。
 - 预测依赖响应 usage 落库。流式 DeepSeek 请求没有 `stream_options.include_usage` 时，该轮是 UNKNOWN，也不会产生新单元。
 - 无 tokenizer 时单元长度是 anchored / approximate；与上游不完全一致是正常的。
 - 没有自动刷新、分页、成本价格表；会话列表一次最多 50 条。

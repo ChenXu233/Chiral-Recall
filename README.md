@@ -66,6 +66,7 @@ LLM 提供商通常只复用从 prompt 开头开始的连续 token 前缀：
 | prompt-visible diff / 最早分歧 | ✅ API + Dashboard `Prompt` Tab |
 | 成因分类与排名 | ✅ turn 级 `cache_reason`（hit / partial / provider_side / prompt diff）+ `/api/sessions/{id}/causes` |
 | 上游身份传播 | ✅ OpenAI `prompt_cache_key`（缺省填充）、xAI `x-grok-conv-id`、Anthropic `diagnostics.previous_message_id`；DeepSeek 不注入 |
+| 客户端会话 alias | ✅ 读取 `X-Chiral-Session-Id` / `X-Client-Session-Id` / `X-Conversation-Id`；append-only 重挂载 + valid/unstable/conflict/fake 质量，缓解 TTL 拆分 |
 | 安全优化器（S0–S2） | ✅ 已实现；默认 off，S2 会改变语义；baseline TTL 校验 + what-if 预览 |
 | Dashboard 重写 | ✅ 侧栏 + KPI + Turns / Prompt / Causes / Calibration / Optimizer |
 
