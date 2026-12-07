@@ -247,7 +247,7 @@ func planExplicit(plan *Plan, in Input) {
 	// A marker is not free: the provider charges cache writes at a premium, so
 	// a marker only pays off on a prefix that gets reused.
 	plan.Notes = append(plan.Notes,
-		"a marker costs a cache write (roughly 1.25x input price, 2x for the 1h TTL), so it only pays off on a prefix that is reused across turns")
+		"a marker costs a cache write (Anthropic bills 5m writes at 1.25x and 1h writes at 2x the base input rate), so it only pays off on a prefix that is reused across turns")
 	if minimum > 0 && stableTokens > 0 && stableTokens < minimum*6/5 {
 		plan.Notes = append(plan.Notes, fmt.Sprintf(
 			"the stable prefix is about %d tokens, barely above the %d-token minimum: a slightly shorter prefix would stop being cacheable at all",

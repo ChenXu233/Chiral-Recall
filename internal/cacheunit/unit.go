@@ -51,6 +51,9 @@ type Rule struct {
 	// MinCacheTokens rejects hits shorter than the provider's minimum: it
 	// cannot have cached a prefix that short.
 	MinCacheTokens int
+	// ExactHits says the provider reports exact cached lengths, so an estimate
+	// must not be rounded down to a block it does not have.
+	ExactHits bool
 }
 
 // Prediction is the local estimate for one request.
@@ -144,8 +147,8 @@ func (m *Model) PredictWith(provider, model string, prompt []byte, promptTokens 
 			best.Confidence = unit.Confidence
 		}
 	}
-	if best.HitTokens > 0 && rule.BlockTokens > 0 && best.Confidence != Exact {
-		best.HitTokens = best.HitTokens / rule.BlockTokens * rule.BlockTokens
+	if best.HitTokens > 0 && rule.BlockTokens > 0 && !rule.ExactHits && best.Confidence != Exact {
+		best.HitTokens = quantize(best.HitTokens, rule.BlockTokens, rule.MinCacheTokens)
 		if best.HitTokens == 0 {
 			return Prediction{}
 		}
@@ -165,6 +168,30 @@ func (m *Model) PredictWith(provider, model string, prompt []byte, promptTokens 
 		}
 	}
 	return best
+}
+
+// quantize rounds an estimated hit down to the provider's block granularity.
+// OpenAI only rounds the part above the minimum: "cache hits after the first
+// 1024 tokens occur in 128-token increments", so a 1150-token prefix hits 1024
+// and only multiples of 128 after that count. Rounding the whole value to a
+// block instead would report 1024 for 1150 and 1152 for 1151, inventing
+// granularity below the minimum that the provider does not have.
+func quantize(tokens, block, minimum int) int {
+	if block <= 0 {
+		return tokens
+	}
+	if minimum > 0 && tokens < minimum {
+		return 0
+	}
+	base := 0
+	if minimum > 0 {
+		base = minimum
+	}
+	rest := tokens - base
+	if rest <= 0 {
+		return tokens
+	}
+	return base + rest/block*block
 }
 
 // ObserveRequest records the full prompt as a request-boundary unit. TokenLen

@@ -17,12 +17,13 @@ func observation(turn, promptTokens, cached int, prompt string, at time.Time) Ob
 }
 
 // TestInferBlockFromHits pins the block size to the largest stride dividing
-// every observed hit: 128 divides both 1024 and 2048, 256 only divides the
-// latter, so the block is 128.
+// every observed hit. gpt-5.5 rounds hits to 128-token increments above the
+// 1024-token minimum, so 1024 and 2048 are a multiple of 1024 — the coarsest
+// candidate that survives.
 func TestInferBlockFromHits(t *testing.T) {
 	now := time.Now()
 	base := strings.Repeat("x", 4000)
-	inference := Infer("openai", "gpt-5.6", []Observation{
+	inference := Infer("openai", "gpt-5.5", []Observation{
 		observation(1, 3000, 0, base, now),
 		observation(2, 3500, 1024, base+"a", now.Add(time.Second)),
 		observation(3, 4200, 2048, base+"ab", now.Add(2*time.Second)),
@@ -35,6 +36,25 @@ func TestInferBlockFromHits(t *testing.T) {
 	}
 	if inference.MinCacheTokensUpper != 1024 {
 		t.Fatalf("expected smallest hit 1024, got %d", inference.MinCacheTokensUpper)
+	}
+}
+
+// TestInferNoBlockWhenCountsAreExact checks that a provider which reports exact
+// cached lengths never has a block invented for it: GPT-5.6 dropped the
+// 128-token rounding, so dividing its hits would be numerology.
+func TestInferNoBlockWhenCountsAreExact(t *testing.T) {
+	now := time.Now()
+	base := strings.Repeat("x", 6000)
+	inference := Infer("openai", "gpt-5.6", []Observation{
+		observation(1, 3000, 0, base, now),
+		observation(2, 3500, 1024, base+"a", now.Add(time.Second)),
+		observation(3, 4200, 2048, base+"ab", now.Add(2*time.Second)),
+	})
+	if !inference.ExactHits {
+		t.Fatal("gpt-5.6 reports exact hits, so the inference must say so")
+	}
+	if inference.BlockUpperTokens != 0 || len(inference.BlockDivisors) != 0 {
+		t.Fatalf("exact hit counts must not yield a block, got %+v", inference.BlockDivisors)
 	}
 }
 

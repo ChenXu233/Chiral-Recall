@@ -133,6 +133,7 @@ func describeRule(rule cacherule.Rule) map[string]interface{} {
 		"block_source":     rule.BlockSource,
 		"max_breakpoints":  rule.MaxBreakpoints,
 		"explicit_markers": rule.ExplicitMarkers,
+		"exact_hits":       rule.ExactHits,
 		"notes":            notes,
 	}
 	if rule.TTL > 0 {

@@ -174,6 +174,7 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		prediction := p.units.PredictWith(provider, req.Model, promptBytes, 0, cacheunit.Rule{
 			BlockTokens:    rule.BlockTokens,
 			MinCacheTokens: rule.MinCacheTokens,
+			ExactHits:      rule.ExactHits,
 		}, time.Now())
 		predictedHitTokens = prediction.HitTokens
 		predictedUnitID = prediction.UnitID

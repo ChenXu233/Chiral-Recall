@@ -39,6 +39,13 @@ type Inference struct {
 	Samples    int `json:"samples"`
 	HitSamples int `json:"hit_samples"`
 
+	// ExactHits means the provider reports the exact cached length, so a
+	// divisor pattern across hits is coincidence and no block can be inferred.
+	// Anthropic (explicit marker) and DeepSeek (whole prefix unit) both report
+	// exact counts; only OpenAI's rounding up to GPT-5.5 makes divisors mean
+	// granularity.
+	ExactHits bool `json:"exact_hits,omitempty"`
+
 	// BlockUpperTokens is the coarsest stride that divides every observed hit.
 	// A provider's real block always divides every reported hit, so this is an
 	// upper bound; BlockDivisors lists the candidates it cannot rule out.
@@ -84,13 +91,16 @@ var blockCandidates = []int{1024, 512, 256, 128, 64, 32, 16}
 // Infer computes the inference from ordered observations (oldest first).
 func Infer(provider, model string, observations []Observation) Inference {
 	family := cacherule.FamilyUnknown
+	exactHits := false
 	if rule, ok := cacherule.Lookup(provider, model); ok {
 		family = rule.Family
+		exactHits = rule.ExactHits
 	}
 	inference := Inference{
 		Provider:   provider,
 		Model:      model,
 		Family:     family,
+		ExactHits:  exactHits,
 		Samples:    len(observations),
 		Confidence: "none",
 	}
@@ -116,7 +126,13 @@ func Infer(provider, model string, observations []Observation) Inference {
 	}
 	inference.HitSamples = len(hits)
 
-	if len(hits) >= 2 {
+	if exactHits && len(hits) > 0 {
+		// The provider gave us exact lengths, so every "block" a divisor scan
+		// would find is arithmetic on arbitrary numbers, not granularity.
+		inference.Evidence = append(inference.Evidence, fmt.Sprintf(
+			"%s reports exact cached lengths, so the observed hits (%s) say nothing about a block size",
+			describeFamily(family), joinInts(hits)))
+	} else if len(hits) >= 2 {
 		divisors := commonDivisors(hits)
 		inference.BlockDivisors = divisors
 		if len(divisors) > 0 {
@@ -199,15 +215,31 @@ func Infer(provider, model string, observations []Observation) Inference {
 		inference.Confidence = "none"
 		inference.Warnings = append(inference.Warnings,
 			"no cache hit recorded yet; block size and minimum length cannot be inferred")
-	case len(hits) < 3 || inference.BlockUpperTokens == 0 || len(inference.BlockDivisors) > 1:
+	case len(hits) < 3:
 		inference.Confidence = "low"
-	case inference.BlockUpperTokens > 0:
+	case inference.ExactHits || (inference.BlockUpperTokens > 0 && len(inference.BlockDivisors) == 1):
+		// Exact reporting needs no pinned block; a rounding provider does.
 		inference.Confidence = "medium"
+	default:
+		inference.Confidence = "low"
 	}
 	if inference.Confidence == "medium" && inference.MinCacheTokensUpper > 0 && inference.TTLLower > 0 {
 		inference.Confidence = "high"
 	}
 	return inference
+}
+
+// describeFamily names the family for evidence text.
+func describeFamily(family cacherule.Family) string {
+	switch family {
+	case cacherule.FamilyExplicit:
+		return "an explicit-marker cache"
+	case cacherule.FamilyPrefixUnit:
+		return "a whole-prefix-unit cache"
+	case cacherule.FamilyBreakpoint:
+		return "a breakpoint cache"
+	}
+	return "the provider"
 }
 
 // EffectiveRule merges the static rule with what the samples proved. Inferred
@@ -328,7 +360,12 @@ func Merge(provider, model string, parts []Inference) Inference {
 			merged.TTLUpper = part.TTLUpper
 			merged.TTLReason = part.TTLReason
 		}
-		if part.HitSamples > 0 {
+		if part.ExactHits {
+			// One exact-reporting session is enough: the whole deployment's
+			// divisor pattern carries no information about granularity.
+			merged.ExactHits = true
+		}
+		if part.HitSamples > 0 && !part.ExactHits {
 			// A session with hits but no divisor constrains the block to
 			// nothing, and merging must not forget that.
 			blockIntersection = intersect(blockIntersection, part.BlockDivisors)
@@ -340,7 +377,11 @@ func Merge(provider, model string, parts []Inference) Inference {
 	}
 
 	merged.BlockDivisors = blockIntersection
-	if blockConstrained && len(blockIntersection) == 0 {
+	if merged.ExactHits {
+		merged.Evidence = append(merged.Evidence,
+			"the provider reports exact cached lengths; no block size is inferred across sessions")
+	}
+	if !merged.ExactHits && blockConstrained && len(blockIntersection) == 0 {
 		merged.Warnings = append(merged.Warnings,
 			"some observed hits share no known block size, so the deployment-wide block stays unknown")
 	}
@@ -375,7 +416,10 @@ func Merge(provider, model string, parts []Inference) Inference {
 		merged.Confidence = "none"
 		merged.Warnings = append(merged.Warnings,
 			"no cache hit recorded yet; run real traffic before trusting any of these numbers")
-	case merged.HitSamples < 3 || len(merged.BlockDivisors) != 1:
+	case merged.HitSamples < 3:
+		merged.Confidence = "low"
+	case !merged.ExactHits && len(merged.BlockDivisors) != 1:
+		// An ambiguous block matters only for a provider that rounds to one.
 		merged.Confidence = "low"
 	default:
 		merged.Confidence = "medium"
