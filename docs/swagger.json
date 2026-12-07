@@ -135,6 +135,19 @@
                 },
                 "calibration": {
                   "$ref": "#/definitions/calib.Stats"
+                },
+                "rule": {
+                  "$ref": "#/definitions/cacherule.Rule"
+                },
+                "effective": {
+                  "$ref": "#/definitions/cacherule.Rule"
+                },
+                "inferred": {
+                  "$ref": "#/definitions/reverse.Inference"
+                },
+                "note": {
+                  "type": "string",
+                  "description": "rule/effective/inferred explain why the prediction was off, not just by how much"
                 }
               }
             }
@@ -421,6 +434,190 @@
           },
           "404": {
             "description": "blob or session not found",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/cache-rule": {
+      "get": {
+        "description": "Return the static provider cache rule next to the block size, minimum cacheable length, retention window and stable prefix inferred from this session usage. Documented and observed numbers are separated: min_source/block_source say where each value came from, and exact_hits says the provider reports exact cached lengths so no block applies.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Get cache rule and reverse inference",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Session ID",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                },
+                "adapter": {
+                  "type": "string",
+                  "description": "Adapter that decoded the request"
+                },
+                "provider": {
+                  "type": "string",
+                  "description": "Cache family owner, resolved from the model name first"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "turns": {
+                  "type": "integer"
+                },
+                "rule": {
+                  "$ref": "#/definitions/cacherule.Rule"
+                },
+                "effective": {
+                  "$ref": "#/definitions/cacherule.Rule"
+                },
+                "inferred": {
+                  "$ref": "#/definitions/reverse.Inference"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "session not found",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "/api/cache-rule": {
+      "get": {
+        "description": "Merge the reverse inference of recent sessions that share a provider/model pair. One session rarely has enough hits to pin a rule; the deployment does. Bounds only tighten when merged.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Get deployment-wide cache rule",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Adapter or provider name (deepseek|openai|xai|anthropic)",
+            "name": "provider",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "Model name, exact match",
+            "name": "model",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "How many recent matching sessions to aggregate (1..100, default 20)",
+            "name": "sessions",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "sessions_used": {
+                  "type": "integer"
+                },
+                "sessions_scanned": {
+                  "type": "integer"
+                },
+                "rule": {
+                  "$ref": "#/definitions/cacherule.Rule"
+                },
+                "effective": {
+                  "$ref": "#/definitions/cacherule.Rule"
+                },
+                "inferred": {
+                  "$ref": "#/definitions/reverse.Inference"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid sessions parameter",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "/api/turns/{id}/repair-plan": {
+      "get": {
+        "description": "Plan how to make a turn hit the provider cache: ranked actions with semantic risk, expected recovered tokens and a blocker when a step cannot work. Read-only — nothing is rewritten and nothing is sent upstream.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "turns"
+        ],
+        "summary": "Get cache repair plan",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Turn ID (format: sessionID_turnNumber)",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "turn_id": {
+                  "type": "string"
+                },
+                "plan": {
+                  "$ref": "#/definitions/repair.Plan"
+                },
+                "inferred": {
+                  "$ref": "#/definitions/reverse.Inference"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid turn id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "404": {
+            "description": "session or turn not found",
             "schema": {
               "type": "string"
             }
@@ -807,6 +1004,275 @@
         },
         "raw_equal": {
           "type": "boolean"
+        }
+      }
+    },
+    "cacherule.Rule": {
+      "type": "object",
+      "description": "Documented cache partition for one provider/model pair. Zero means unknown, never a guess.",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "family": {
+          "type": "string",
+          "enum": [
+            "prefix_unit",
+            "breakpoint",
+            "explicit",
+            "unknown"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "description": "Model pattern the rule was matched by (\"*\" is the family default)"
+        },
+        "min_cache_tokens": {
+          "type": "integer",
+          "description": "Smallest cacheable prefix; 0 means unpublished and left to inference"
+        },
+        "min_source": {
+          "type": "string",
+          "enum": [
+            "declared",
+            "documented",
+            "inferred",
+            "unknown"
+          ]
+        },
+        "block_tokens": {
+          "type": "integer",
+          "description": "Rounding granularity of the cached prefix; 0 means exact or unknown"
+        },
+        "block_source": {
+          "type": "string",
+          "enum": [
+            "declared",
+            "documented",
+            "inferred",
+            "unknown"
+          ]
+        },
+        "max_breakpoints": {
+          "type": "integer",
+          "description": "Checkpoints a request may carry; 0 when the provider has none"
+        },
+        "explicit_markers": {
+          "type": "boolean",
+          "description": "True when the request must carry cache_control for anything to be cached"
+        },
+        "exact_hits": {
+          "type": "boolean",
+          "description": "True when the provider reports exact cached lengths, so no block granularity applies"
+        },
+        "ttl_seconds": {
+          "type": "integer",
+          "description": "Declared retention; absent when automatic or unpublished"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "reverse.Inference": {
+      "type": "object",
+      "description": "What the observed usage proves about the cache partition. Every number is a bound with evidence, never a point estimate.",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "family": {
+          "type": "string"
+        },
+        "samples": {
+          "type": "integer"
+        },
+        "hit_samples": {
+          "type": "integer"
+        },
+        "exact_hits": {
+          "type": "boolean",
+          "description": "Provider reports exact lengths: the divisor scan is skipped because granularity does not apply"
+        },
+        "block_upper_tokens": {
+          "type": "integer",
+          "description": "Coarsest stride dividing every observed hit (an upper bound on the real block)"
+        },
+        "block_divisors": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Every candidate still possible; more than one means not pinned down"
+        },
+        "block_source": {
+          "type": "string"
+        },
+        "min_cache_tokens_upper": {
+          "type": "integer",
+          "description": "Smallest observed hit: the real minimum is at most this"
+        },
+        "min_cache_tokens_lower": {
+          "type": "integer",
+          "description": "Largest stable prefix that still missed: the real minimum is above this"
+        },
+        "ttl_lower_seconds": {
+          "type": "integer",
+          "description": "A stable prefix still hit after this gap: TTL >= this"
+        },
+        "ttl_upper_seconds": {
+          "type": "integer",
+          "description": "A stable prefix missed after this gap: TTL < this"
+        },
+        "ttl_reason": {
+          "type": "string",
+          "description": "Which turn pair produced the upper bound"
+        },
+        "stable_prefix_bytes": {
+          "type": "integer",
+          "description": "Byte-exact prefix every observation repeats; measured, not estimated"
+        },
+        "boundary_tokens": {
+          "type": "integer",
+          "description": "Proportional estimate of where the cached prefix ended in the newest sample"
+        },
+        "tokens_per_byte": {
+          "type": "number",
+          "description": "Local tokenization rate derived from usage"
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "none",
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "repair.Plan": {
+      "type": "object",
+      "description": "A read-only plan for making one turn hit cache.",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "family": {
+          "type": "string"
+        },
+        "prompt_tokens": {
+          "type": "integer"
+        },
+        "cached_tokens": {
+          "type": "integer"
+        },
+        "wasted_tokens": {
+          "type": "integer"
+        },
+        "recoverable_tokens": {
+          "type": "integer",
+          "description": "Best single action; capped at wasted_tokens"
+        },
+        "stable_prefix_bytes": {
+          "type": "integer"
+        },
+        "stable_boundary_tokens": {
+          "type": "integer"
+        },
+        "stable_message_index": {
+          "type": "integer",
+          "description": "Last message fully inside the stable prefix, -1 when none fits"
+        },
+        "existing_breakpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/repair.Action"
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "repair.Action": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "nothing",
+            "add_breakpoint",
+            "move_breakpoint",
+            "reorder_tools",
+            "keep_unit_prefix",
+            "evict_dynamic_content",
+            "below_minimum",
+            "provider_side"
+          ]
+        },
+        "summary": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "semantic_risk": {
+          "type": "string",
+          "enum": [
+            "none",
+            "low",
+            "medium"
+          ],
+          "description": "none leaves the prompt text untouched"
+        },
+        "expected_recovered_tokens": {
+          "type": "integer",
+          "description": "Zeroed when a blocker makes the step impossible"
+        },
+        "blocker": {
+          "type": "string",
+          "description": "Why the step cannot work, e.g. a prefix below the provider minimum"
+        },
+        "path": {
+          "type": "string"
+        },
+        "message_index": {
+          "type": "integer"
+        },
+        "tool_index": {
+          "type": "integer"
         }
       }
     }

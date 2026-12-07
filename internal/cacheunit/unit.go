@@ -41,6 +41,21 @@ type Unit struct {
 	Confidence Confidence `json:"confidence"`
 }
 
+// Rule gates a prediction with what the provider will actually cache. Zero
+// fields mean "no constraint": an unknown rule must not silently suppress a
+// predicted hit.
+type Rule struct {
+	// BlockTokens quantizes estimated (not measured) hits to the provider's
+	// block granularity.
+	BlockTokens int
+	// MinCacheTokens rejects hits shorter than the provider's minimum: it
+	// cannot have cached a prefix that short.
+	MinCacheTokens int
+	// ExactHits says the provider reports exact cached lengths, so an estimate
+	// must not be rounded down to a block it does not have.
+	ExactHits bool
+}
+
 // Prediction is the local estimate for one request.
 type Prediction struct {
 	HitTokens  int        `json:"hit_tokens"`
@@ -102,6 +117,14 @@ func (m *Model) SetMaxIntervalUnits(n int) {
 
 // Predict returns the longest active unit that is a prefix of prompt.
 func (m *Model) Predict(provider, model string, prompt []byte, promptTokens int, now time.Time) Prediction {
+	return m.PredictWith(provider, model, prompt, promptTokens, Rule{}, now)
+}
+
+// PredictWith is Predict gated by the provider's cache rule. Measured units
+// (confidence exact) are trusted as reported; estimated units are quantized to
+// the block size, because an estimate cannot claim a granularity the provider
+// does not have.
+func (m *Model) PredictWith(provider, model string, prompt []byte, promptTokens int, rule Rule, now time.Time) Prediction {
 	if m == nil || m.store == nil || len(prompt) == 0 {
 		return Prediction{}
 	}
@@ -124,6 +147,17 @@ func (m *Model) Predict(provider, model string, prompt []byte, promptTokens int,
 			best.Confidence = unit.Confidence
 		}
 	}
+	if best.HitTokens > 0 && rule.BlockTokens > 0 && !rule.ExactHits && best.Confidence != Exact {
+		best.HitTokens = quantize(best.HitTokens, rule.BlockTokens, rule.MinCacheTokens)
+		if best.HitTokens == 0 {
+			return Prediction{}
+		}
+	}
+	// A prefix shorter than the provider's minimum is never cached, so a
+	// matching unit that short proves nothing.
+	if best.HitTokens > 0 && rule.MinCacheTokens > 0 && best.HitTokens < rule.MinCacheTokens {
+		return Prediction{}
+	}
 	if promptTokens > 0 {
 		if best.HitTokens > promptTokens {
 			best.HitTokens = promptTokens
@@ -134,6 +168,30 @@ func (m *Model) Predict(provider, model string, prompt []byte, promptTokens int,
 		}
 	}
 	return best
+}
+
+// quantize rounds an estimated hit down to the provider's block granularity.
+// OpenAI only rounds the part above the minimum: "cache hits after the first
+// 1024 tokens occur in 128-token increments", so a 1150-token prefix hits 1024
+// and only multiples of 128 after that count. Rounding the whole value to a
+// block instead would report 1024 for 1150 and 1152 for 1151, inventing
+// granularity below the minimum that the provider does not have.
+func quantize(tokens, block, minimum int) int {
+	if block <= 0 {
+		return tokens
+	}
+	if minimum > 0 && tokens < minimum {
+		return 0
+	}
+	base := 0
+	if minimum > 0 {
+		base = minimum
+	}
+	rest := tokens - base
+	if rest <= 0 {
+		return tokens
+	}
+	return base + rest/block*block
 }
 
 // ObserveRequest records the full prompt as a request-boundary unit. TokenLen

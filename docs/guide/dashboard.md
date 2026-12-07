@@ -13,7 +13,7 @@
 - **左侧栏**：品牌、搜索框、会话列表（支持 `Load more` 分页与 `Live` SSE 推送）。每个会话显示短 ID、更新时间、provider / model、turn 数、cached / prompt token、任意命中率与一条命中率进度条。
 - **顶部 KPI**：会话命中率（任意 cached > 0 即 HIT）、cached / prompt token、wasted token、turn 数。
 - **中间 turn 列表**：最新在上。每轮显示编号、HIT / MISS / UNKNOWN、单轮成因、字节级 diff 类型、provider 报告的 cached / prompt token 与本地预测命中 token（`P`）。
-- **右侧详情**：`Raw vs Prev`、`Prompt`、`Optimizer`、`Causes`、`Calibration` 五个视图，按需出现。
+- **右侧详情**：`Raw vs Prev`、`Prompt`、`Optimizer`、`Causes`、`Rule`、`Repair`、`Calibration`、`Cost` 视图，按需出现。
 
 ## 字段
 
@@ -29,7 +29,7 @@
 | **MAE / bias** | 预测与实际命中 token 的绝对误差 / 带符号偏差 | 偏差大时以 usage 为准 |
 | **Cost saved / wasted** | 按 `PRICE_*` 配置估算的金额 | 估算不是发票；价格未配置时不显示金额 |
 
-## 五个视图
+## 视图
 
 ### Raw vs Prev
 
@@ -66,6 +66,34 @@ prompt-visible 分类与最早分歧：
 ![cost](images/06-cost.png)
 
 按配置的每 1M token 价格展示：缓存省下的钱、实际花费、相对“全部命中”的浪费、按轮次明细和费率表。价格由部署方填写；未配置时明确显示“关闭”，不会编造数字。
+
+### Rule
+
+provider 的缓存分区到底长什么样。左半是规则表（family、最小可缓存长度、block、breakpoint 上限），右半是从**本部署的 usage** 反推出来的数字：
+
+- **Block size**：所有观测到的命中 token 都能被哪些 block 整除。只剩一个候选才显示成确定值，剩多个就明确写 `not pinned down`。provider 本身报**精确**命中数时显示 `n/a (exact hits)`——Anthropic 存的是被标记的整段、DeepSeek 存的是完整单元、GPT-5.6 起 OpenAI 也不再按 128 取整，对这些 provider 扫整除关系只是算术巧合；
+- **Minimum cacheable**：最小命中 token 是上界，稳定前缀却 miss 的长度是下界，两者一起给区间；只有上界时写 `≤ N`；
+- **Retention**：稳定前缀在 gap G 仍命中 ⇒ TTL ≥ G；同前缀在 gap G miss ⇒ TTL < G；
+- **Stable prefix**：所有观测 prompt 的字节公共前缀（量出来的，不是估的）；
+- **Confidence**：零命中是 `none`；命中 < 3 个是 `low`；会取整的 provider 若 block 仍有多个候选也停在 `low`；长度/保留期都有证据才到 `high`；
+- **Evidence / Warnings**：每个结论的来源与互相矛盾之处，例如“区间自相矛盾，说明保留期不是固定 TTL”。
+
+数字右上角标注 `observed here` 或 `from docs`；两者都有时以观测值为准，但 `exact_hits` 的 provider 不接受“反推出来的 block”。
+
+最小可缓存长度**是 per-model 的**：Anthropic 官方给的是「512 到 4,096 之间」，实际上是
+新一代 512、多数 4.x 1,024、长上下文档 4,096、老 Haiku 2,048。看到小前缀被判 miss 时，
+先核对模型那一档，不要以为是 bug。
+
+### Repair
+
+针对单轮的修复计划，**只出计划不改请求**：
+
+- **Wasted / Recoverable**：本轮浪费多少 token，最好的单个动作能回收多少（封顶在 wasted）；
+- **Options**：按 provider 族给出动作。Anthropic 是“在稳定前缀末尾放 / 移动 `cache_control`”，OpenAI / xAI 是“保持前缀字节稳定并固定路由键”，DeepSeek 是“保留共享前缀，把变化作为新尾部追加”；
+- **语义风险**：`no semantic change`（不改 prompt 文本）、`order only`、`changes what the model reads`；
+- **Blocked**：做不成的动作连同原因一起列出，例如“稳定前缀约 900 token，低于该模型 4,096 的最低可缓存长度，标在那里什么都不会缓存”，此时可回收 token 归零。Anthropic 加标记加早了不会报错，只是静默不缓存，blocker 就是为这种情况写的。
+
+计划从不会给出“改写历史消息”这类动作。
 
 ### Calibration
 

@@ -67,14 +67,20 @@ func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
 		d.handleEvents(w, r)
 	case r.URL.Path == "/api/sessions":
 		d.handleListSessions(w, r)
+	case r.URL.Path == "/api/cache-rule":
+		d.handleDeploymentRule(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/calibration"):
 		d.handleCalibration(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/causes"):
 		d.handleCauses(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/cost"):
 		d.handleCost(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/cache-rule"):
+		d.handleCacheRule(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/"):
 		d.handleSessionDetail(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/repair-plan"):
+		d.handleRepairPlan(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/optimizer-preview"):
 		d.handleOptimizerPreview(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/optimized-diff"):
@@ -183,7 +189,8 @@ func (d *Dashboard) handleCalibration(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if _, err := d.sqlite.GetSession(id); err != nil {
+	session, err := d.sqlite.GetSession(id)
+	if err != nil {
 		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
@@ -192,10 +199,17 @@ func (d *Dashboard) handleCalibration(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// The reverse-inference layer sits next to the calibration numbers: the
+	// calibration says how far the prediction was off, the inference says why
+	// (block size, minimum length, retention) in terms the provider reported.
+	inference, rule := sessionInference(d.sqlite, d.blobs, session, turns)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"session_id":  id,
 		"calibration": calib.Summarize(turns),
+		"rule":        describeRule(rule),
+		"effective":   describeRule(rule.WithInferred(inference.BlockUpperTokens, 0)),
+		"inferred":    inference,
 	})
 }
 

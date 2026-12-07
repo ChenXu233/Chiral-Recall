@@ -65,6 +65,8 @@ LLM 提供商通常只复用从 prompt 开头开始的连续 token 前缀：
 | 预测命中 vs actual 校准 | ✅ 每 turn 记录预测单元，聚合 observed / MAE / bias / 分单元类型 / block 对齐 |
 | prompt-visible diff / 最早分歧 | ✅ API + Dashboard `Prompt` Tab |
 | 成因分类与排名 | ✅ turn 级 `cache_reason`（hit / partial / provider_side / prompt diff）+ `/api/sessions/{id}/causes` |
+| 缓存规则反推 | ✅ 从 usage 反推 block / 最小可缓存长度 / TTL 区间 / 稳定前缀，不猜（`/api/sessions/{id}/cache-rule`、`/api/cache-rule`） |
+| 缓存修复计划 | ✅ 按 provider 族给出排序后的修复动作、语义风险与可回收 token（`/api/turns/{id}/repair-plan`） |
 | 上游身份传播 | ✅ OpenAI `prompt_cache_key`（缺省填充）、xAI `x-grok-conv-id`、Anthropic `diagnostics.previous_message_id`；DeepSeek 不注入 |
 | 客户端会话 alias | ✅ 读取 `X-Chiral-Session-Id` / `X-Client-Session-Id` / `X-Conversation-Id`；append-only 重挂载 + valid/unstable/conflict/fake 质量，缓解 TTL 拆分 |
 | 成本估算 | ✅ `PRICE_*` 配置 + `/api/sessions/{id}/cost` + Dashboard `Cost` Tab（价格为部署方填写，不是官方价） |
@@ -168,6 +170,8 @@ client = Anthropic(base_url="http://localhost:9881")
 | `GET` | `/api/sessions/{id}` | 会话 + turns |
 | `GET` | `/api/sessions/{id}/calibration` | 预测 vs actual 校准：覆盖率、MAE、bias、分单元类型、block 对齐 |
 | `GET` | `/api/sessions/{id}/causes` | 成因排名：reason + prompt diff 维度、turn 数、wasted tokens |
+| `GET` | `/api/sessions/{id}/cache-rule` | 规则表 + 从 usage 反推的 block / 最小长度 / TTL 区间 / 稳定前缀（标注 declared/inferred，`exact_hits` 表示该 provider 报精确值、不存在 block） |
+| `GET` | `/api/cache-rule?provider=&model=` | 部署级：跨会话合并反推（区间只会收紧） |
 | `GET` | `/api/sessions/{id}/cost` | 按配置价格估算 actual / full / saved / wasted |
 | `GET` | `/api/events?session_id=` | SSE：每完成一轮推送 `{session_id, turn}`，15s 心跳；Dashboard `Live` 使用它 |
 | `GET` | `/swagger.json`（别名 `/openapi.json`） | 内置 OpenAPI 2.0 spec，与 `docs/swagger.json` 同源 |
@@ -175,6 +179,7 @@ client = Anthropic(base_url="http://localhost:9881")
 | `GET` | `/api/turns/{id}/prompt-diff` | prompt-visible diff + 最早分歧；无上一轮时返回 `null` |
 | `GET` | `/api/turns/{id}/optimized-diff` | raw vs optimized；未优化时返回 `null` |
 | `GET` | `/api/turns/{id}/optimizer-preview?mode=s1\|s2` | what-if 优化预览（不发送上游）：是否应用、baseline、prompt/byte diff |
+| `GET` | `/api/turns/{id}/repair-plan` | 修复计划：按 provider 族给出动作、语义风险、可回收 token；只出计划不改请求 |
 | `GET` | `/health` | 健康检查 |
 | 其他 | `/*` | 原样透传到 `UPSTREAM_URL` |
 
@@ -191,6 +196,9 @@ internal/
   attrib/           # 会话归属（append-only fast path + 旧三阶段 fallback）
   cache/            # 本地 radix tree（模拟前缀索引）
   diff/             # 字节级 diff（证据层）
+  cacherule/        # provider 缓存规则表（族 / 最小长度 / block / breakpoint）
+  reverse/          # 从 usage 反推缓存分区（block、最小长度、TTL 区间、稳定前缀）
+  repair/           # 修复计划器（动作 + 语义风险 + 可回收 token）
   optimizer/        # 实验性优化器（默认关闭）
   server/           # 代理、passthrough、流式、Dashboard API
   storage/          # SQLite 元数据 + 文件 blob
