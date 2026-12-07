@@ -213,6 +213,8 @@ export interface CacheRule {
   block_source: string;
   max_breakpoints: number;
   explicit_markers: boolean;
+  /** True when the provider reports exact cached lengths, so no block applies. */
+  exact_hits: boolean;
   ttl_seconds?: number;
   notes: string[];
 }
@@ -223,6 +225,8 @@ export interface CacheInference {
   family: string;
   samples: number;
   hit_samples: number;
+  /** Provider reports exact lengths: the divisor scan is skipped on purpose. */
+  exact_hits?: boolean;
   block_upper_tokens?: number;
   block_divisors?: number[];
   block_source?: string;

@@ -47,8 +47,8 @@ Chiral-Recall 是一个 LLM API 反向代理。它把上游响应里的缓存计
 | Provider | 缓存单位 | 命中条件 | 命中字段 | 备注 |
 |---|---|---|---|---|
 | DeepSeek | 缓存前缀单元（cache prefix unit） | 当前 prompt **完整包含**一个已持久化的单元 | `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens` | 自动开启；best-effort；单元有持久化时机 |
-| OpenAI | cache breakpoint 之间的前缀 | 最长的、已写入的、匹配的 breakpoint 前缀 | `prompt_tokens_details.cached_tokens` | 有最小可缓存 token 数；`prompt_cache_key` 影响路由 |
-| Anthropic | `cache_control` 标记的可缓存前缀 | 读取 `cache_read_input_tokens`；写入 `cache_creation_input_tokens` | 同左 | 5 分钟 / 1 小时 TTL；`metadata.user_id` 不是缓存键 |
+| OpenAI | cache breakpoint 之间的前缀 | 最长的、已写入的、匹配的 breakpoint 前缀 | `prompt_tokens_details.cached_tokens`（5.6+ 另有 `cache_write_tokens`） | 首 1,024 token 必须逐字节相同；≤5.5 命中数按 128 token 取整，5.6+ 精确；`prompt_cache_key` 只影响路由 |
+| Anthropic | `cache_control` 标记的可缓存前缀 | 标记之前的累计前缀 ≥ 该模型最小值 | 读取 `cache_read_input_tokens`；写入 `cache_creation_input_tokens` | 最小长度**按模型** 512 / 1,024 / 2,048 / 4,096；最多 4 个 checkpoint；5 分钟 / 1 小时 TTL |
 | OpenAI-compatible（Moonshot、Qwen、GLM、OpenRouter、vLLM…） | 由上游实现决定 | 以 usage 为准 | 通常是 `cached_tokens` 或 `prompt_cache_hit_tokens` | 适配层做字段归一化，不假设具体规则 |
 
 ### 2.1 DeepSeek（主目标）
@@ -63,6 +63,9 @@ DeepSeek 的 Context Caching 是自动的、磁盘上的、best-effort 的。官
 3. 例：第一轮 `A+B`，第二轮 `A+B+C` 可以完整匹配 `A+B` 单元；第二轮 `A+C` 不能匹配 `A+B`，但系统会检测到公共前缀 `A` 并持久化；第三轮 `A+D` 可以命中 `A`。
 4. usage 里返回 `prompt_cache_hit_tokens` 与 `prompt_cache_miss_tokens`。
 5. 缓存构建需要数秒；不再使用时通常几小时到几天内清理。**不是 300 秒 TTL。**
+6. 官方**没有公开**最小可缓存长度，也没有公开固定间隔的步长。所以规则表里 DeepSeek
+   的这两个数字留空（0 = 未知），由反推层从真实 usage 给出上下界。填一个没出处的
+   数字，会让预测器对一个不存在的最小长度设门。
 
 因此，对 DeepSeek 来说：
 
@@ -75,7 +78,14 @@ DeepSeek 的 Context Caching 是自动的、磁盘上的、best-effort 的。官
 
 OpenAI 的缓存主体是 **cache breakpoint** 标记的前缀。请求可以显式放置 breakpoint，也可以让服务端隐式放置。命中时返回 `usage.prompt_tokens_details.cached_tokens`。
 
-- 有**最小可缓存 token 长度**（当前文档：GPT-5.6 及以后为 1,024 tokens；更早模型随设置变化）。
+- 命中门槛是**两条同时满足**：prompt ≥ 1,024 token，且**前 1,024 token 逐字节相同**。第一个
+  1,024 token 里差一个字符就是完全 miss（`cached_tokens` 为 0）。
+- **128 token 取整只到 GPT-5.5**：≤5.5 的模型在首个 1,024 token 之后，命中数按 128 token
+  递增取整；**GPT-5.6 及以后不再取整**，报的是精确命中数，并且额外报 `cache_write_tokens`。
+  这条差异直接决定预测器要不要量化：对 5.6 还按 128 取整，会把精确值改成一个更小的假数。
+- 保留时间：`in_memory`（默认）通常在最后一次使用后 5–10 分钟内清理、最迟 1 小时内清掉；
+  `prompt_cache_retention: "24h"` 才是更长的窗口。所以“OpenAI 有固定 TTL”是错的，
+  它是“典型 5–10 分钟、上限 1 小时”的 best-effort 清理。
 - `prompt_cache_key` 是**路由 / 分区键**：同一组请求用同一个 key，有助于落到同一台缓存机器；它不是“缓存内容”本身，也不保证命中。官方建议同一 key 控制在约 15 RPM，高流量按稳定映射分区。
 - GPT-5.6 及以后，路由自动化增强，`prompt_cache_key` 对缓存路由不再必需；但它仍可用于分账 / 隔离缓存探测。
 - 对 OpenAI 兼容上游（Azure、xAI、OpenRouter、vLLM…），字段可能不同：xAI 的 `x-grok-conv-id` 与 `prompt_cache_key` 等价，body 优先。
@@ -84,6 +94,19 @@ OpenAI 的缓存主体是 **cache breakpoint** 标记的前缀。请求可以显
 
 Anthropic 的缓存是**显式**的：`cache_control` 标记可缓存前缀，TTL 为 5 分钟或 1 小时；命中返回 `cache_read_input_tokens`，写入返回 `cache_creation_input_tokens`。
 
+- **最小长度是按模型给的，不是一个数**：官方原文是「Minimums currently range from
+  512 to 4,096 tokens per cache checkpoint」。实际取值分三档：新一代（Sonnet 5.5 /
+  Opus 5 / Haiku 5.5…）512；多数 4.x（Sonnet 5 / Sonnet 4.6 / Opus 4.8）1,024；
+  长上下文档（Haiku 4.5、Opus 4.5–4.7）4,096；老 Haiku 3 / 3.5 是 2,048。
+  把整个 Anthropic 一律当 1,024，会让 Haiku 4.5 的修复计划在 3,000 token 的前缀上
+  承诺命中——而它其实什么都没写进缓存。
+- **最小长度是“标记之前的累计前缀”**，不是两条 checkpoint 之间的距离。官方明确写了
+  「There is no minimum number of tokens required between cache checkpoints」，所以
+  两个 checkpoint 挨得很近也是合法的，只要每个 checkpoint 之前的总前缀够长。
+- 标记加太早不会报错，只是**什么都不缓存**：`inference still succeeds, but your prefix isn't cached`。
+  这正是修复计划要用 `blocker` 说明的场景。
+- 最多 4 个 checkpoint；1 小时 TTL 的条目必须排在 5 分钟之前；TTL 每次命中都会重置。
+- 写缓存的计价高于输入：5 分钟写入 1.25x、1 小时写入 2x，读命中打折。
 - `metadata.user_id` 是滥用追踪标识，**不是缓存键**。把它说成“提升命中”是误导。
 - 真正有价值的是 `diagnostics.previous_message_id`：把上一轮响应的 `msg_...` 传回去，响应会带 `diagnostics.cache_miss_reason`，由官方解释缓存前缀为什么没有复用。这是比本地模拟更可靠的事实。
 - 对 Anthropic 的“session 身份”，最自然的上游载体是 `previous_message_id`，不是 `metadata.user_id`。
@@ -282,6 +305,24 @@ miss_tokens = prompt_tokens - hit_tokens
 - 单元是前缀，最长的匹配单元包含所有更短的匹配；所以取 `max`，不是求和。
 - 若没有任何单元匹配，`hit_tokens = 0`。
 - 预测结果标 `predicted`；与响应里的 `prompt_cache_hit_tokens` 对比，记录误差。
+- **门控**：命中先过规则表——低于 provider 最小可缓存长度的匹配直接判 0（它不可能被
+  缓存过）；需要取整的 provider 再把估算值按 block 量化。
+- **量化只对会取整的 provider 生效**（`exact_hits = false`）：Anthropic 存的是被标记的
+  整段、DeepSeek 存的是完整单元、GPT-5.6+ 报精确值，对它们做整除取整只会把一个对的
+  估算改错。
+
+### 5.2.1 量化的正确形状
+
+OpenAI 的规则是「首个 1,024 token 之后按 128 token 递增」：
+
+```text
+hit = 1,024 + floor((estimate - 1,024) / 128) * 128    // estimate >= 1,024
+```
+
+而不是 `floor(estimate / 128) * 128`。两者的差别在边界上很扎眼：估算 1,150 时，
+正确值 1,024，朴素取整给 1,024（碰巧对）；估算 1,151 时正确值仍是 1,024，朴素取整
+给 1,152——凭空造出了最小长度以下的粒度。OpenAI 文档也解释了为什么是 1,024 而不是
+0：前 1,024 token 不是“按 block 命中”，而是要么全命中、要么完全不命中。
 
 ### 5.3 Token 化模式
 
@@ -304,7 +345,9 @@ miss_tokens = prompt_tokens - hit_tokens
 - DeepSeek 缓存构建需要数秒：刚返回的单元在下一请求立刻到达时可能还没持久化；模型要有 `persist_delay`（例如 2–10 秒）并把这段时间内的预测标为 `uncertain`。
 - TTL 按 provider：
   - DeepSeek：小时到天（配置，默认 6 小时；不保证）。
-  - OpenAI：按 breakpoint / 模型 TTL。
+  - OpenAI：`in_memory` 默认最后一次使用后典型 5–10 分钟清理、最迟 1 小时内清掉；
+    `prompt_cache_retention: "24h"` 才是长窗口。没有“固定 TTL”这回事，本地只能记作
+    自动 / best-effort。
   - Anthropic：5 分钟或 1 小时。
 - 过期单元不删除历史，只标记 `expired`；重新命中时复活。
 
@@ -347,7 +390,7 @@ OpenAI-compatible 网关地址，不知道它背的是谁、block 多大、最�
 
 | 反推量 | 证据 | 结论形式 |
 |---|---|---|
-| block 粒度 | 所有观测到的命中 token 都必须被真实 block 整除 | `block_upper_tokens` + `block_divisors`（能同时整除的候选全列出来） |
+| block 粒度 | 只有会取整的 provider 有 block；其命中 token 必须被真实 block 整除 | `exact_hits` 标记“不适用”；否则 `block_upper_tokens` + `block_divisors`（能同时整除的候选全列出来） |
 | 最小可缓存长度 | 最小命中 token 是上界；稳定前缀却 miss 的长度是下界 | `min_cache_tokens_upper` / `_lower` |
 | TTL | 稳定前缀在 gap G 仍命中 ⇒ TTL ≥ G；同前缀在 gap G miss ⇒ TTL < G | `ttl_lower_seconds` / `ttl_upper_seconds` + `ttl_reason` |
 | 稳定前缀 | 所有观测 prompt 的**字节**公共前缀 | `stable_prefix_bytes`（量出来的，不是估出来的） |
@@ -355,13 +398,22 @@ OpenAI-compatible 网关地址，不知道它背的是谁、block 多大、最�
 
 几条硬规则：
 
+- **先问 provider 会不会取整**：只有“按 block 取整”的缓存才配谈 block。Anthropic 的
+  标记缓存存的是被标记的那一整段，DeepSeek 存的是完整单元，两者报的都是**精确**长度；
+  GPT-5.6 起 OpenAI 也不再取整。对这类 provider 扫整除关系是算术巧合，反推直接标
+  `exact_hits: true` 并跳过 divisor 扫描，置信度也不再等 block 被钉死。
 - **命中数互斥即无解**：若观测到的命中数找不到任何已知 stride 能同时整除，返回
   “未知”，不给近似值。
 - **候选多于一个要说出来**：1024/2048 两个命中同时被 1024 和 128 整除，就只能说
   “block 是 1024 或它更细的约数”，不能拍板。
-- **命中数少就降置信度**：< 3 个命中、或 block 仍有多个候选，置信度停在 `low`。
+- **命中数少就降置信度**：< 3 个命中、或（对会取整的 provider）block 仍有多个候选，
+  置信度停在 `low`。
 - **规则表只记有出处的值**：`internal/cacherule` 里每个数字标 `declared` /
   `documented` / `inferred`；反推得到的值覆盖文档值，文档值填补反推还没覆盖的部分。
+  但 `exact_hits` 的 provider 不接受"反推出来的 block"——把算术巧合写回规则表，
+  等于用观测数据伪造 provider 的语义。
+- **模型行按最长前缀匹配**：`claude-sonnet-5-5`（512）必须压过 `claude-sonnet-5`
+  （1,024），两者都压过 `*`。新增一行更精确的模型不必挪动旧行的位置。
 - **模型名优先于适配器名**：DeepSeek 模型走的是 OpenAI-compatible 路径，适配器说
   `openai`，缓存行为却是 prefix-unit；按适配器套 breakpoint 规则会得出完全相反的结论。
 

@@ -16,6 +16,9 @@ const confidence = computed(() => inferred.value?.confidence ?? 'none');
  * false precision this project exists to avoid.
  */
 const blockLabel = computed(() => {
+  // A provider that reports exact lengths has no block: showing one would be
+  // arithmetic on arbitrary numbers.
+  if (inferred.value?.exact_hits) return 'n/a (exact hits)';
   const divisors = inferred.value?.block_divisors ?? [];
   if (divisors.length === 0) return 'unknown';
   if (divisors.length === 1) return `${divisors[0]} tokens`;
