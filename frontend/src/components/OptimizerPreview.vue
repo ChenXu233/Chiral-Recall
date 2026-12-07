@@ -140,7 +140,6 @@ async function preview(next: 's1' | 's2'): Promise<void> {
 }
 
 .intro__body {
-  max-width: 76ch;
   font-size: var(--cr-text-sm);
   line-height: 1.75;
   color: var(--cr-text-dim);

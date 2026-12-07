@@ -57,86 +57,94 @@ interface TabDef {
   id: TabId;
   label: string;
   hint: string;
-  /** 数据还没到就置灰，而不是让标签突然消失导致位置乱跳 */
-  available: boolean;
+  /** 数据没到时置灰而不是消失：标签位置固定，用户才会形成肌肉记忆。 */
+  ready: boolean;
+  /** 置灰时告诉用户差什么 */
+  blocker?: string;
 }
 
 /**
- * 标签按「问题」分组，不按后端接口分组。
- * 第一个永远是这个会话现在什么状况，其余是往下追证据的路径。
+ * 标签按「要回答的问题」排列，不按后端接口排列。
+ * 第一个永远是这个会话现在什么状况，后面是往下追证据的路径。
  */
 const tabs = computed<TabDef[]>(() => {
   const hasTurn = selectedTurnNumber.value > 0;
-  const list: TabDef[] = [
+  const needTurn = hasTurn ? undefined : '先在上面选一轮';
+  return [
     {
       id: 'overview',
       label: '概览',
-      hint: '这个会话现在什么情况，损失在哪里',
-      available: true,
+      hint: '这个会话现在什么情况、损失在哪里、下一步看哪一轮',
+      ready: true,
     },
     {
       id: 'causes',
       label: '成因',
-      hint: '按浪费 token 排名的未命中原因',
-      available: !!causeSummary,
+      hint: '按浪费 token 排名的未命中原因，以及每类各占多少',
+      ready: !!causeSummary.value,
+      blocker: '这个会话还没有可用于排名的轮次',
     },
     {
       id: 'repair',
       label: '怎么修',
-      hint: '这一轮能做什么，以及哪些动作做不成',
-      available: hasTurn && !!repairPlan,
+      hint: '这一轮能做什么、能回收多少，以及哪些动作做不成',
+      ready: !!repairPlan.value,
+      blocker: needTurn ?? '这一轮没有修复计划（缺少请求体或 usage）',
     },
     {
       id: 'prompt',
       label: 'prompt 变化',
-      hint: '模型看到的内容从哪里开始不一样',
-      available: hasTurn && !!promptDiff,
+      hint: '模型实际看到的内容从哪里开始不一样',
+      ready: !!promptDiff.value,
+      blocker: needTurn ?? '这一轮没有 prompt 对比',
     },
     {
       id: 'raw',
       label: '字节 diff',
-      hint: '原始 JSON 的字节差异，证据层，不是原因',
-      available: hasTurn,
+      hint: '原始 JSON 的字节差异。这是证据层，通常不是原因',
+      ready: hasTurn,
+      blocker: needTurn,
     },
     {
       id: 'optimizer',
       label: '优化器',
-      hint: '看看 S1 / S2 会怎么改这一轮，不会真的发出去',
-      available: hasTurn,
+      hint: '试算 S1 / S2 会怎么改这一轮；预览不会向上游发请求',
+      ready: hasTurn,
+      blocker: needTurn,
     },
     {
       id: 'calibration',
       label: '准确性',
-      hint: '本地预测 vs provider 实测，误差多大',
-      available: !!calibration,
+      hint: '本地预测 vs provider 实测，误差有多大、还能不能信',
+      ready: !!calibration.value && calibration.value.observed_turns > 0,
+      blocker: '还没有带 usage 的轮次可以校准',
     },
     {
       id: 'rule',
       label: '缓存规则',
-      hint: '这个 provider 的缓存到底怎么切分',
-      available: !!cacheRule,
+      hint: '这个 provider 的缓存到底怎么切分、保留多久',
+      ready: !!cacheRule.value,
+      blocker: '这个会话还没有足够轮次反推规则',
     },
     {
       id: 'cost',
       label: '花费',
-      hint: '按配置单价估算的金额',
-      available: !!cost.value?.enabled,
+      hint: '按部署方配置的单价估算的金额，不是账单',
+      ready: !!cost.value?.enabled,
+      blocker: '没有配置 PRICE_* 单价',
     },
   ];
-  return list;
 });
 
-const visibleTabs = computed(() => tabs.value.filter((tab) => tab.available));
-
-/** 当前 tab 被数据变化挤掉时回到概览，别停在一个空壳上。 */
+/** 当前 tab 若被数据变化挤掉，退回概览，不停在空壳上。 */
 const currentTab = computed(() => {
-  const found = visibleTabs.value.find((tab) => tab.id === activeTab.value);
+  const found = tabs.value.find((tab) => tab.id === activeTab.value && tab.ready);
   return found ? found.id : 'overview';
 });
 
-const activeHint = computed(
-  () => visibleTabs.value.find((tab) => tab.id === currentTab.value)?.hint ?? '',
-);
+const activeTabDef = computed(() => tabs.value.find((tab) => tab.id === currentTab.value) ?? null);
+
+const activeHint = computed(() => activeTabDef.value?.hint ?? '');
 
 const orderedTurns = computed(() => [...turns.value].sort((a, b) => a.turn_number - b.turn_number));
 
@@ -168,9 +176,21 @@ function openTab(tab: 'causes' | 'calibration' | 'cost'): void {
   activeTab.value = tab;
 }
 
-function openTurn(turnNumber: number): void {
-  void dash.selectTurn(turnNumber);
-  activeTab.value = 'overview';
+/**
+ * 从概览里点某一轮，落到真正能解释它的地方：先看怎么修，其次看 prompt 哪里变了，
+ * 都没有才退回字节 diff。停在概览等于让用户自己再找一遍。
+ */
+async function openTurn(turnNumber: number): Promise<void> {
+  await dash.selectTurn(turnNumber);
+  if (repairPlan.value && repairPlan.value.plan.recoverable_tokens > 0) {
+    activeTab.value = 'repair';
+  } else if (promptDiff.value) {
+    activeTab.value = 'prompt';
+  } else if (diff.value) {
+    activeTab.value = 'raw';
+  } else {
+    activeTab.value = 'overview';
+  }
 }
 </script>
 
@@ -310,10 +330,12 @@ function openTurn(turnNumber: number): void {
             <div class="detail">
               <nav class="tabs" aria-label="视图">
                 <button
-                  v-for="tab in visibleTabs"
+                  v-for="tab in tabs"
                   :key="tab.id"
                   class="tab"
-                  :class="{ 'is-active': currentTab === tab.id }"
+                  :class="{ 'is-active': currentTab === tab.id, 'is-disabled': !tab.ready }"
+                  :disabled="!tab.ready"
+                  :title="tab.ready ? tab.hint : tab.blocker"
                   :aria-current="currentTab === tab.id"
                   @click="activeTab = tab.id"
                 >
@@ -327,6 +349,7 @@ function openTurn(turnNumber: number): void {
                       {{ promptKindTerm(promptDiff.kind).short }}
                     </span>
                   </span>
+                  <span v-else class="tabs__turn cr-faint">未选中轮次</span>
                   <button
                     class="cr-btn cr-btn--ghost cr-btn--icon"
                     :disabled="!canStepBack"
@@ -698,6 +721,16 @@ function openTurn(turnNumber: number): void {
   border-bottom-color: var(--cr-accent);
 }
 
+.tab.is-disabled {
+  color: var(--cr-text-faint);
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.tab.is-disabled:hover {
+  color: var(--cr-text-faint);
+}
+
 .tabs__nav {
   display: flex;
   align-items: center;
@@ -808,8 +841,8 @@ function openTurn(turnNumber: number): void {
   color: var(--cr-text-dim);
 }
 
-/* ---------- 窄屏：单列堆叠 ---------- */
-@media (max-width: 1080px) {
+/* ---------- 窄窗口：纵向堆叠，两列表都变成横向滑条 ---------- */
+@media (max-width: 960px) {
   .app__body {
     flex-direction: column;
   }
@@ -817,9 +850,6 @@ function openTurn(turnNumber: number): void {
   .app__body > :first-child {
     flex: 0 0 auto;
     width: 100%;
-    max-height: 34vh;
-    border-right: none;
-    border-bottom: 1px solid var(--cr-border);
   }
 
   .split {
@@ -829,9 +859,16 @@ function openTurn(turnNumber: number): void {
   .turns-col {
     flex: 0 0 auto;
     width: 100%;
-    max-height: 30vh;
     border-right: none;
     border-bottom: 1px solid var(--cr-border);
+  }
+
+  .session-head__kpis {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+
+  .tabs__nav {
+    padding-left: var(--cr-space-2);
   }
 }
 </style>

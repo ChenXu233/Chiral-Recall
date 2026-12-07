@@ -39,7 +39,7 @@ export function hitVerdict(turn: {
 }
 
 const CAUSE: Record<string, Term> = {
-  hit: { short: '完整命中', hint: '前缀完整命中，缓存起作用了', tone: 'ok' },
+  hit: { short: '前缀命中', hint: '上一轮的前缀被整段复用；本轮新增的尾部本来就不该命中', tone: 'ok' },
   partial_hit: { short: '部分命中', hint: '前缀命中，尾部是新内容，属正常增长', tone: 'warn' },
   provider_side: { short: 'provider 侧', hint: 'prompt 与上一轮一致却未命中，问题在上游（TTL、路由、持久化）', tone: 'violet' },
   first_turn: { short: '首轮', hint: '会话第一轮必然未命中，不计入浪费', tone: 'neutral' },

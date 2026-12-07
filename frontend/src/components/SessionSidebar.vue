@@ -350,4 +350,45 @@ function tone(rate: number | null): string {
   opacity: 0.5;
   cursor: default;
 }
+
+/*
+ * 窄窗口：三栏塞不下，但把侧栏整个折叠起来又会让人找不到入口。
+ * 折中成一条横向滑动的会话带——信息还在，只占一条。
+ */
+@media (max-width: 960px) {
+  .sidebar {
+    height: auto;
+    max-height: 172px;
+    border-right: none;
+    border-bottom: 1px solid var(--cr-border);
+  }
+
+  .sidebar__head {
+    padding: var(--cr-space-2) var(--cr-space-3) 0;
+    border-bottom: none;
+  }
+
+  .sidebar__list {
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: var(--cr-space-2);
+    padding: var(--cr-space-2) var(--cr-space-3) var(--cr-space-3);
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .session {
+    flex: 0 0 220px;
+    width: 220px;
+  }
+
+  .sidebar__list .cr-empty,
+  .load-more {
+    flex: 0 0 auto;
+    align-self: center;
+    width: auto;
+    white-space: nowrap;
+  }
+}
 </style>

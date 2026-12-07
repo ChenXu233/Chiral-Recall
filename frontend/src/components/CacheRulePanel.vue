@@ -17,7 +17,7 @@ const confidence = computed(() => confidenceTerm(inferred.value?.confidence));
  * 正是这个项目存在的意义所在的反面。
  */
 const blockLabel = computed(() => {
-  if (inferred.value?.exact_hits) return '不适用（provider 报精确值）';
+  if (inferred.value?.exact_hits) return '不适用 · 直报精确值';
   const divisors = inferred.value?.block_divisors ?? [];
   if (divisors.length === 0) return '未知';
   if (divisors.length === 1) return `${divisors[0]} token`;
@@ -129,6 +129,10 @@ const ttlLabel = computed(() => {
 <style scoped>
 .rule {
   padding: var(--cr-space-4);
+}
+
+.rule .cr-kpis {
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
 }
 
 .rule__family {

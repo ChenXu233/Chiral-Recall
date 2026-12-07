@@ -33,6 +33,12 @@ function tooltip(turn: Turn): string {
   return lines.join('\n');
 }
 
+/** 成因中文与结果中文撞车时不重复一遍，英文标识已经够看了。 */
+function showCauseHint(turn: Turn): boolean {
+  const cause = causeTerm(turn.cache_reason).short;
+  return cause !== '—' && cause !== hitVerdict(turn).short;
+}
+
 function toneClass(tone: string): string {
   return `is-${tone}`;
 }
@@ -63,7 +69,9 @@ function toneClass(tone: string): string {
         <span class="cr-chip cr-chip--mono" :class="toneClass(causeTerm(turn.cache_reason).tone)">
           {{ turn.cache_reason ?? 'no cause' }}
         </span>
-        <span class="turn__cause-hint">{{ causeTerm(turn.cache_reason).short }}</span>
+        <span v-if="showCauseHint(turn)" class="turn__cause-hint">
+          {{ causeTerm(turn.cache_reason).short }}
+        </span>
       </div>
 
       <div class="turn__tokens">
@@ -241,5 +249,26 @@ function toneClass(tone: string): string {
   height: 100%;
   background: linear-gradient(90deg, var(--cr-accent), var(--cr-ok));
   border-radius: var(--cr-radius-pill);
+}
+
+@media (max-width: 960px) {
+  .turn-list {
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: flex-start;
+    max-height: 190px;
+    padding: var(--cr-space-2) var(--cr-space-3) var(--cr-space-3);
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .turn {
+    flex: 0 0 210px;
+    width: 210px;
+  }
+
+  .turn-list .cr-empty {
+    flex: 0 0 100%;
+  }
 }
 </style>

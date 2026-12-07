@@ -105,7 +105,6 @@ const EXPLAIN: Record<string, string> = {
 }
 
 .explain {
-  max-width: 76ch;
   padding: 10px 12px;
   font-size: var(--cr-text-sm);
   line-height: 1.75;

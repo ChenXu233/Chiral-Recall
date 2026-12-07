@@ -301,10 +301,10 @@ kbd {
 }
 
 .cr-kpi__label {
+  /* 中英混排时 uppercase 只会把 token 变成 TOKEN，看着像另一个词。 */
   font-size: var(--cr-text-2xs);
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.02em;
   color: var(--cr-text-faint);
 }
 
@@ -388,8 +388,7 @@ kbd {
   margin-bottom: var(--cr-space-2);
   font-size: var(--cr-text-xs);
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.02em;
   color: var(--cr-text-faint);
 }
 

@@ -73,6 +73,7 @@ const calibrationLine = computed(() => {
         <span class="cr-chip">{{ session.turn_count }} 轮</span>
         <span class="cr-chip cr-chip--ok">{{ session.cache_hits }} 命中</span>
         <span class="cr-chip cr-chip--danger">{{ session.cache_misses }} 未命中</span>
+        <span v-if="session.cache_unknown" class="cr-chip">{{ session.cache_unknown }} 无数据</span>
         <span class="cr-chip">最近更新 {{ formatAgo(session.updated_at) }}</span>
       </div>
     </section>
