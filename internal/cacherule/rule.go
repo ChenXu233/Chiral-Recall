@@ -135,19 +135,30 @@ var Rules = []Rule{
 		Family:         FamilyPrefixUnit,
 		Model:          "*",
 		MinCacheTokens: 64,
-		MinSource:      SourceDeclared,
+		MinSource:      SourceDocumented,
 		BlockTokens:    64,
-		BlockSource:    SourceDeclared,
-		Notes:          []string{"cache prefix units are matched whole, not as an arbitrary LCP"},
+		BlockSource:    SourceDocumented,
+		Notes: []string{
+			"cache prefix units are matched whole, not as an arbitrary LCP",
+			"the 64-token granularity is documented but best-effort; observed hits override it",
+		},
 	},
 }
 
 // Lookup returns the most specific rule for a provider/model pair. The second
 // result is false when no rule exists, in which case callers must rely on
 // inference only.
+//
+// The model name outranks the adapter name: a DeepSeek request arrives through
+// the OpenAI-compatible path, so the adapter says "openai" while the cache
+// behaves like DeepSeek. Getting this backwards would apply breakpoint rules to
+// a prefix-unit cache.
 func Lookup(provider, model string) (Rule, bool) {
-	provider = strings.ToLower(strings.TrimSpace(provider))
+	provider = canonicalProvider(provider, model)
 	model = strings.ToLower(strings.TrimSpace(model))
+	if provider == "" {
+		return Rule{}, false
+	}
 	best := Rule{}
 	found := false
 	for _, rule := range Rules {
@@ -166,6 +177,25 @@ func Lookup(provider, model string) (Rule, bool) {
 		}
 	}
 	return best, found
+}
+
+// canonicalProvider resolves which cache family a request belongs to, using
+// the model name first because adapters are generic and models are not.
+func canonicalProvider(provider, model string) string {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	model = strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.Contains(model, "deepseek"):
+		return "deepseek"
+	case strings.Contains(model, "grok"):
+		return "xai"
+	case strings.Contains(model, "claude"):
+		return "anthropic"
+	case strings.Contains(model, "gpt"), strings.Contains(model, "chatgpt"),
+		strings.HasPrefix(model, "o1"), strings.HasPrefix(model, "o3"), strings.HasPrefix(model, "o4"):
+		return "openai"
+	}
+	return provider
 }
 
 // WithInferred returns a copy of the rule with values the deployment actually

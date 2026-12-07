@@ -109,7 +109,7 @@ func turnRepairPlan(store *storage.SQLiteStore, blobs *storage.BlobStore, sessio
 		Current:      currentView,
 		Previous:     previousView,
 		Inference:    inference,
-		Rule:         cacherule.Rule(rule).WithInferred(inference.BlockTokens, 0),
+		Rule:         cacherule.Rule(rule).WithInferred(inference.BlockUpperTokens, 0),
 		PromptTokens: promptTokens,
 		CachedTokens: cachedTokens,
 	})

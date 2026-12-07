@@ -31,16 +31,19 @@ func (d *Dashboard) handleCacheRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inference, rule := sessionInference(d.sqlite, d.blobs, session, turns)
-	inference.Warnings = append(inference.Warnings, ttlFreshnessHint(inference, turns))
+	if hint := ttlFreshnessHint(inference, turns); hint != "" {
+		inference.Warnings = append(inference.Warnings, hint)
+	}
 
 	writeJSONBody(w, map[string]interface{}{
-		"session_id":   id,
-		"provider":     session.Provider,
-		"model":        session.Model,
-		"rule":         describeRule(rule),
-		"effective":    describeRule(rule.WithInferred(inference.BlockTokens, 0)),
-		"inferred":     inference,
-		"observations": len(turns),
+		"session_id": id,
+		"adapter":    session.Provider,
+		"provider":   rule.Provider,
+		"model":      session.Model,
+		"rule":       describeRule(rule),
+		"effective":  describeRule(rule.WithInferred(inference.BlockUpperTokens, 0)),
+		"inferred":   inference,
+		"turns":      len(turns),
 	})
 }
 

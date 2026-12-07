@@ -39,9 +39,12 @@ type Inference struct {
 	Samples    int `json:"samples"`
 	HitSamples int `json:"hit_samples"`
 
-	// BlockTokens is the largest stride dividing every observed hit count.
-	BlockTokens int              `json:"block_tokens,omitempty"`
-	BlockSource cacherule.Source `json:"block_source,omitempty"`
+	// BlockUpperTokens is the coarsest stride that divides every observed hit.
+	// A provider's real block always divides every reported hit, so this is an
+	// upper bound; BlockDivisors lists the candidates it cannot rule out.
+	BlockUpperTokens int              `json:"block_upper_tokens,omitempty"`
+	BlockDivisors    []int            `json:"block_divisors,omitempty"`
+	BlockSource      cacherule.Source `json:"block_source,omitempty"`
 
 	// MinCacheTokensUpper is the smallest cached prefix observed: a cache
 	// never returns fewer tokens than its minimum, so the real minimum is at
@@ -114,20 +117,40 @@ func Infer(provider, model string, observations []Observation) Inference {
 	inference.HitSamples = len(hits)
 
 	if len(hits) >= 2 {
-		if block := largestCommonDivisor(hits); block > 0 {
-			inference.BlockTokens = block
+		divisors := commonDivisors(hits)
+		inference.BlockDivisors = divisors
+		if len(divisors) > 0 {
+			inference.BlockUpperTokens = divisors[0]
 			inference.BlockSource = cacherule.SourceInferred
-			inference.Evidence = append(inference.Evidence,
-				fmt.Sprintf("every observed hit (%s) is a multiple of %d tokens", joinInts(hits), block))
+			inference.Evidence = append(inference.Evidence, fmt.Sprintf(
+				"every observed hit (%s) is a multiple of %s tokens", joinInts(hits), joinInts(divisors)))
+			if len(divisors) > 1 {
+				inference.Warnings = append(inference.Warnings, fmt.Sprintf(
+					"the samples cannot separate a %d-token block from %s; more hits (or a hit that is not a multiple of the larger candidates) will narrow it",
+					divisors[0], joinInts(divisors[1:])))
+			}
+		} else {
+			inference.Warnings = append(inference.Warnings, fmt.Sprintf(
+				"observed hits (%s) share no known block size; the provider is probably reporting a non-block granularity",
+				joinInts(hits)))
 		}
 	} else if len(hits) == 1 {
 		inference.Warnings = append(inference.Warnings,
 			"only one hit observed; the block size needs at least two to be pinned down")
 	}
 
-	// Walk consecutive turns: an append-only pair isolates duration and length
-	// from content changes, which is the only way a miss becomes evidence.
-	stable := 0
+	// The stable prefix is the byte prefix every observation repeats exactly:
+	// it is measured from the bytes, so it cannot claim more than the requests
+	// actually share.
+	if common := commonPrefixOfAll(observations); common > 0 {
+		inference.StablePrefixBytes = common
+		inference.Evidence = append(inference.Evidence,
+			fmt.Sprintf("all %d observations share a %d-byte byte-exact prefix", len(observations), common))
+	}
+
+	// Walk consecutive turns separately: an append-only pair isolates duration
+	// and length from content changes, which is the only way a miss becomes
+	// evidence about TTL or about the minimum cacheable length.
 	for i := 1; i < len(observations); i++ {
 		prev, curr := observations[i-1], observations[i]
 		if len(prev.Prompt) == 0 || len(curr.Prompt) == 0 {
@@ -136,7 +159,6 @@ func Infer(provider, model string, observations []Observation) Inference {
 		if !hasPrefix(curr.Prompt, prev.Prompt) {
 			continue
 		}
-		stable = len(prev.Prompt)
 		gap := curr.At.Sub(prev.At)
 		if gap <= 0 {
 			continue
@@ -158,11 +180,6 @@ func Infer(provider, model string, observations []Observation) Inference {
 			}
 		}
 	}
-	if stable > 0 {
-		inference.StablePrefixBytes = stable
-		inference.Evidence = append(inference.Evidence,
-			fmt.Sprintf("the longest byte-exact repeated prefix is %d bytes", stable))
-	}
 	if inference.TTLLower > 0 {
 		inference.Evidence = append(inference.Evidence,
 			fmt.Sprintf("a stable prefix still hit after %s", inference.TTLLower.Round(time.Second)))
@@ -182,9 +199,9 @@ func Infer(provider, model string, observations []Observation) Inference {
 		inference.Confidence = "none"
 		inference.Warnings = append(inference.Warnings,
 			"no cache hit recorded yet; block size and minimum length cannot be inferred")
-	case len(hits) < 3 || inference.BlockTokens == 0:
+	case len(hits) < 3 || inference.BlockUpperTokens == 0 || len(inference.BlockDivisors) > 1:
 		inference.Confidence = "low"
-	case inference.BlockTokens > 0 && len(hits) >= 3:
+	case inference.BlockUpperTokens > 0:
 		inference.Confidence = "medium"
 	}
 	if inference.Confidence == "medium" && inference.MinCacheTokensUpper > 0 && inference.TTLLower > 0 {
@@ -196,7 +213,7 @@ func Infer(provider, model string, observations []Observation) Inference {
 // EffectiveRule merges the static rule with what the samples proved. Inferred
 // values win; documentation fills the gaps that observation has not covered.
 func EffectiveRule(rule cacherule.Rule, inference Inference) cacherule.Rule {
-	return rule.WithInferred(inference.BlockTokens, 0)
+	return rule.WithInferred(inference.BlockUpperTokens, 0)
 }
 
 func newestWithUsage(observations []Observation) *Observation {
@@ -208,9 +225,11 @@ func newestWithUsage(observations []Observation) *Observation {
 	return nil
 }
 
-// largestCommonDivisor returns the largest known stride dividing every value.
-// Zero when no candidate divides them all: an unknown block size, not a guess.
-func largestCommonDivisor(values []int) int {
+// commonDivisors returns every known stride that divides all values, coarsest
+// first. Empty means "no known block size divides the hits": an unknown
+// granularity, which is reported as such instead of being guessed.
+func commonDivisors(values []int) []int {
+	var out []int
 	for _, candidate := range blockCandidates {
 		all := true
 		for _, value := range values {
@@ -220,10 +239,38 @@ func largestCommonDivisor(values []int) int {
 			}
 		}
 		if all {
-			return candidate
+			out = append(out, candidate)
 		}
 	}
-	return 0
+	return out
+}
+
+// commonPrefixOfAll returns the length of the byte prefix shared by every
+// observation that carries a prompt.
+func commonPrefixOfAll(observations []Observation) int {
+	var current []byte
+	for _, obs := range observations {
+		if len(obs.Prompt) == 0 {
+			continue
+		}
+		if current == nil {
+			current = obs.Prompt
+			continue
+		}
+		limit := len(current)
+		if len(obs.Prompt) < limit {
+			limit = len(obs.Prompt)
+		}
+		i := 0
+		for i < limit && current[i] == obs.Prompt[i] {
+			i++
+		}
+		current = current[:i]
+		if i == 0 {
+			return 0
+		}
+	}
+	return len(current)
 }
 
 func hasPrefix(full, prefix []byte) bool {
