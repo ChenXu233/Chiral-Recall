@@ -104,6 +104,30 @@ paths:
           description: not found
           schema:
             type: string
+  /api/sessions/{id}/cache-rule:
+    get:
+      description: Return the static provider cache rule next to the block size, minimum cacheable length, retention window and stable prefix inferred from this session's usage
+      produces:
+        - application/json
+      tags:
+        - sessions
+      summary: Get cache rule and reverse inference
+      parameters:
+        - type: string
+          description: Session ID
+          name: id
+          in: path
+          required: true
+      responses:
+        '200':
+          description: OK
+          schema:
+            type: object
+            additionalProperties: true
+        '404':
+          description: not found
+          schema:
+            type: string
   /api/sessions/{id}/cost:
     get:
       description: Price session and per-turn token usage with the configured rates
@@ -199,6 +223,34 @@ paths:
             type: string
         '404':
           description: raw blob not found
+          schema:
+            type: string
+  /api/turns/{id}/repair-plan:
+    get:
+      description: Plan how to make a turn hit the provider cache, with semantic risk and expected recovered tokens. Read-only: nothing is rewritten or sent.
+      produces:
+        - application/json
+      tags:
+        - turns
+      summary: Get cache repair plan
+      parameters:
+        - type: string
+          description: 'Turn ID (format: sessionID_turnNumber)'
+          name: id
+          in: path
+          required: true
+      responses:
+        '200':
+          description: OK
+          schema:
+            type: object
+            additionalProperties: true
+        '400':
+          description: invalid turn id
+          schema:
+            type: string
+        '404':
+          description: session or turn not found
           schema:
             type: string
   /api/turns/{id}/optimizer-preview:
