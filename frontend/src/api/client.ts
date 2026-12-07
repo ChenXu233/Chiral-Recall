@@ -1,6 +1,14 @@
 import createClient from 'openapi-fetch';
 import type { paths } from './schema';
-import type { Session, SessionDetail, DiffResult, PromptDiffResult, Calibration, CauseSummary } from '../types';
+import type {
+  Session,
+  SessionDetail,
+  DiffResult,
+  PromptDiffResult,
+  Calibration,
+  CauseSummary,
+  OptimizerPreviewResult,
+} from '../types';
 
 export const client = createClient<paths>({
   baseUrl: '',
@@ -37,6 +45,19 @@ export async function fetchOptimizedDiff(sessionId: string, turnNumber: number):
   });
   if (error) return null;
   return (data as DiffResult | undefined) ?? null;
+}
+
+export async function fetchOptimizerPreview(
+  sessionId: string,
+  turnNumber: number,
+  mode: 's1' | 's2',
+): Promise<OptimizerPreviewResult | null> {
+  const turnId = `${sessionId}_${turnNumber}`;
+  const resp = await fetch(
+    `/api/turns/${encodeURIComponent(turnId)}/optimizer-preview?mode=${mode}`,
+  );
+  if (!resp.ok) return null;
+  return (await resp.json()) as OptimizerPreviewResult;
 }
 
 export async function fetchCauses(sessionId: string): Promise<CauseSummary | null> {

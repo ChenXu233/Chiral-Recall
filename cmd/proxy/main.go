@@ -76,6 +76,7 @@ func main() {
 
 	// Initialize dashboard.
 	dashboard := server.NewDashboard(sqliteStore, blobStore)
+	dashboard.SetOptimizer(opt, time.Duration(cfg.UnitTTLSeconds)*time.Second)
 
 	// Create embedded dashboard file system for production.
 	dashSub, err := fs.Sub(frontend.DistFS, "dist")

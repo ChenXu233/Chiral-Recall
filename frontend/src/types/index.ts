@@ -104,6 +104,25 @@ export interface Calibration {
   hints?: string[];
 }
 
+export interface OptimizerPreviewResult {
+  turn_id: string;
+  mode: string;
+  baseline_turn?: number;
+  baseline_age_seconds?: number;
+  baseline_skip?: string;
+  preview: {
+    mode: string;
+    applied: boolean;
+    changed: boolean;
+    reason?: string;
+    risk?: string;
+    reordered_tools?: number;
+    appended_messages?: number;
+  };
+  prompt_diff?: PromptDiffResult;
+  byte_diff?: DiffResult;
+}
+
 export interface CauseBucket {
   reason: string;
   prompt_kind?: string;

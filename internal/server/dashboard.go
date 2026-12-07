@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/adapter"
 	"github.com/ChenXu233/Chiral-Recall/internal/calib"
 	"github.com/ChenXu233/Chiral-Recall/internal/cause"
 	"github.com/ChenXu233/Chiral-Recall/internal/diff"
+	"github.com/ChenXu233/Chiral-Recall/internal/optimizer"
 	"github.com/ChenXu233/Chiral-Recall/internal/promptdiff"
 	"github.com/ChenXu233/Chiral-Recall/internal/promptview"
 	"github.com/ChenXu233/Chiral-Recall/internal/storage"
@@ -17,13 +19,31 @@ import (
 
 // Dashboard provides the cache-miss diagnostics Web UI API.
 type Dashboard struct {
-	sqlite *storage.SQLiteStore
-	blobs  *storage.BlobStore
+	sqlite    *storage.SQLiteStore
+	blobs     *storage.BlobStore
+	optimizer *optimizer.Optimizer
+	unitTTL   time.Duration
 }
 
 // NewDashboard creates a new Dashboard wired to the given stores.
 func NewDashboard(sqlite *storage.SQLiteStore, blobs *storage.BlobStore) *Dashboard {
-	return &Dashboard{sqlite: sqlite, blobs: blobs}
+	return &Dashboard{
+		sqlite:    sqlite,
+		blobs:     blobs,
+		optimizer: optimizer.New(),
+		unitTTL:   6 * time.Hour,
+	}
+}
+
+// SetOptimizer configures the what-if optimizer preview and the unit TTL used
+// to validate a baseline.
+func (d *Dashboard) SetOptimizer(opt *optimizer.Optimizer, unitTTL time.Duration) {
+	if opt != nil {
+		d.optimizer = opt
+	}
+	if unitTTL > 0 {
+		d.unitTTL = unitTTL
+	}
 }
 
 // ServeAPI routes within /api/* to the appropriate handler.
@@ -37,6 +57,8 @@ func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
 		d.handleCauses(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/"):
 		d.handleSessionDetail(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/optimizer-preview"):
+		d.handleOptimizerPreview(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/optimized-diff"):
 		d.handleOptimizedDiff(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/prompt-diff"):
@@ -215,6 +237,95 @@ func (d *Dashboard) handleTurnDiff(w http.ResponseWriter, r *http.Request) {
 	result := diff.GenerateDiff(prevBlob, currBlob)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
+}
+
+// handleOptimizerPreview godoc
+// @Summary Preview optimizer transformation
+// @Description Compute what S1/S2 would change for a turn without sending it upstream
+// @Tags turns
+// @Produce json
+// @Param id path string true "Turn ID (format: sessionID_turnNumber)"
+// @Param mode query string false "Optimizer mode: s0, s1 or s2 (default s2)"
+// @Success 200 {object} map[string]interface{}
+// @Failure 400 {string} string "invalid request"
+// @Failure 404 {string} string "not found"
+// @Router /api/turns/{id}/optimizer-preview [get]
+func (d *Dashboard) handleOptimizerPreview(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/api/turns/")
+	turnID := strings.TrimSuffix(path, "/optimizer-preview")
+	sessionID, turnNum, ok := splitTurnID(turnID)
+	if !ok {
+		http.Error(w, "invalid turn id", http.StatusBadRequest)
+		return
+	}
+
+	mode := optimizer.ModeS2
+	if raw := r.URL.Query().Get("mode"); raw != "" {
+		parsed, err := optimizer.ParseMode(raw)
+		if err != nil || parsed == optimizer.ModeOff {
+			http.Error(w, "mode must be s0, s1 or s2", http.StatusBadRequest)
+			return
+		}
+		mode = parsed
+	}
+
+	session, err := d.sqlite.GetSession(sessionID)
+	if err != nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	raw, err := d.blobs.Load(sessionID, turnNum, "raw")
+	if err != nil {
+		http.Error(w, "turn blob not found", http.StatusNotFound)
+		return
+	}
+	current, err := adapter.Decode(session.Provider, raw)
+	if err != nil {
+		http.Error(w, "decode request: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	now := time.Now()
+	selection := findBaseline(d.sqlite, d.blobs, sessionID, session.Provider, now, d.unitTTL, turnNum)
+	result, preview := d.optimizer.Apply(current, selection.Request, mode)
+
+	response := map[string]interface{}{
+		"turn_id":       turnID,
+		"mode":          preview.Mode,
+		"preview":       preview,
+		"baseline_skip": selection.Reason,
+	}
+	if selection.Turn != nil {
+		response["baseline_turn"] = selection.Turn.TurnNumber
+		response["baseline_age_seconds"] = int(now.Sub(selection.Turn.Timestamp).Seconds())
+	}
+	if preview.Applied && result != nil {
+		encoded, err := adapter.Encode(result)
+		if err != nil {
+			http.Error(w, "encode optimized request: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		promptResult := promptdiff.Compare(promptview.FromRequest(current), promptview.FromRequest(result), raw, encoded)
+		byteResult := diff.GenerateDiff(raw, encoded)
+		response["prompt_diff"] = promptResult
+		response["byte_diff"] = byteResult
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+// splitTurnID splits a turn ID of the form sessionID_turnNumber.
+func splitTurnID(turnID string) (string, int, bool) {
+	parts := strings.Split(turnID, "_")
+	if len(parts) < 2 {
+		return "", 0, false
+	}
+	turnNum, err := strconv.Atoi(parts[len(parts)-1])
+	if err != nil {
+		return "", 0, false
+	}
+	return strings.Join(parts[:len(parts)-1], "_"), turnNum, true
 }
 
 // handleOptimizedDiff returns the diff between raw and optimized request bodies

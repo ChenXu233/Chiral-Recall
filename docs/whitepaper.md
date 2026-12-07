@@ -434,6 +434,14 @@ PromptDiff {
 - 输出必须带 diff 预览和“语义已改变”标记；
 - 默认关闭。
 
+实现方式：
+
+- baseline = 当前 turn 之前**最近一个 actual hit** 的请求；predicted hit 不能当 baseline；
+- baseline 的 age 必须小于 `UNIT_TTL_SECONDS`，否则拒绝并给出 `baseline unit expired`；
+- baseline 的 `system` / `model` / tool 集合 / `tool_choice` 由优化器再次校验，不匹配就不改写；
+- persist_delay 不做硬门槛（usage 无法证明单元已落盘），在预览里展示 baseline 年龄供判断；
+- `GET /api/turns/{id}/optimizer-preview?mode=s1|s2` 返回 what-if 结果、prompt diff 与 byte diff，Dashboard `Optimizer` Tab 可直接查看；**预览不会向上游发送任何请求**。
+
 ### 7.5 旧实现的问题
 
 旧 `appendChangedMessages` 用 baseline 的消息前缀 + 把“不同的消息”追加到末尾。它有三个问题：
@@ -489,6 +497,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 - `GET /api/turns/{id}/diff?mode=prompt|bytes|optimized`；
 - `GET /api/sessions/{id}/calibration`：预测 vs actual 校准（已实现）；
 - `GET /api/sessions/{id}/causes`：成因排名与 wasted tokens（已实现）；
+- `GET /api/turns/{id}/optimizer-preview?mode=s1|s2`：优化 what-if 预览（已实现）；
 - `GET /api/units?session_id=`：单元时间线；
 - `GET /api/stats/overview`：聚合；
 - `GET /api/events`：SSE 实时 tail。
@@ -567,7 +576,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 | predicted vs actual 校准 | 已实现聚合 API + Dashboard 校准条；记录预测单元类型、MAE、bias、block 对齐 |
 | prompt-visible diff / 最早分歧 | 已实现 API（`/api/turns/{id}/prompt-diff`）+ Dashboard `Prompt` Tab |
 | 成因分类与排名 | 已实现：turn 级 `cache_reason` + provider diagnostics；`/api/sessions/{id}/causes` 聚合 wasted tokens |
-| 安全优化器（S0–S2） | 已实现；默认 off，S2 显式开启且会改变语义 |
+| 安全优化器（S0–S2） | 已实现；默认 off，S2 显式开启且会改变语义；baseline TTL 校验与 what-if 预览已实现 |
 | 三层身份（session / prefix / client） | 上游传播已实现（OpenAI `prompt_cache_key` / xAI header / Anthropic `previous_message_id`）；client id 质量标记未实现 |
 | Dashboard 重写 | 未开始 |
 
@@ -576,7 +585,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 1. **兼容层**：OpenAI-compatible 路由 / 流式 / usage / passthrough / append-only / 统计。
 2. **算法层**：PromptView、请求 DAG、DeepSeek 四种缓存单元、校准聚合（已落地；`fixed_interval` 需显式开启）。
 3. **诊断层**：prompt_diff、最早分歧、cause ranking 已实现（API + Dashboard Causes Tab）；成因与成本换算、Dashboard 重写待补。
-4. **优化层**：S0–S2 已实现；S2 的预览 UI、baseline/unit TTL 校验待补。
+4. **优化层**：S0–S2、baseline/unit TTL 校验、what-if 预览（API + Optimizer Tab）已实现；S3 明确不做。
 5. **UI**：重写 Dashboard，按“原因 → 证据 → 成本”组织。
 
 明确的 non-goals：

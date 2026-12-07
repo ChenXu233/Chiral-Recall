@@ -14,7 +14,7 @@
 - **左侧**：会话列表。每个会话显示 Session ID、Provider、Model、Turn 数、命中率。
 - **会话头下方**：预测校准条。对比本地预测与实际 usage；没有 usage 时显示“无法校准”。
 - **右上**：Turn 时间线。每个 Turn 显示编号、HIT / MISS / UNKNOWN、SIM 预测、预测命中 token（`P:`）、实际命中 token（`C:`）、diff 类型。
-- **右下**：Diff 面板。`Raw vs Prev` 展示当前请求与上一轮的原始字节 diff；`Prompt` 展示 prompt-visible diff（分类、最早分歧、变更字段）；如果优化器生成了优化后请求，会出现 `Optimized` Tab；`Causes` 按 wasted tokens 排成因。
+- **右下**：Diff 面板。`Raw vs Prev` 展示当前请求与上一轮的原始字节 diff；`Prompt` 展示 prompt-visible diff（分类、最早分歧、变更字段）；如果优化器生成了优化后请求，会出现 `Optimized` Tab；`Optimizer` 展示实际优化或 what-if 预览（S1/S2，不发送上游）；`Causes` 按 wasted tokens 排成因。
 
 ## 怎么读这些字段
 

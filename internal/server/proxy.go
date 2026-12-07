@@ -203,20 +203,10 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	if mode := p.optimizerMode(); mode != optimizer.ModeOff {
 		var baseline *types.Request
 		if mode != optimizer.ModeS0 {
-			turns, _ := p.sqlite.GetSessionTurns(sessionID)
-			for i := len(turns) - 1; i >= 0; i-- {
-				if turns[i].CacheHit == nil || !*turns[i].CacheHit {
-					continue
-				}
-				blobData, err := p.blobs.Load(sessionID, turns[i].TurnNumber, "raw")
-				if err != nil {
-					continue
-				}
-				decoded, err := adapter.Decode(provider, blobData)
-				if err == nil {
-					baseline = decoded
-				}
-				break
+			selection := findBaseline(p.sqlite, p.blobs, sessionID, provider, time.Now(), p.unitTTL(), turnNumber)
+			baseline = selection.Request
+			if baseline == nil {
+				log.Printf("optimizer baseline unavailable: %s", selection.Reason)
 			}
 		}
 		var preview optimizer.Preview

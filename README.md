@@ -66,7 +66,7 @@ LLM 提供商通常只复用从 prompt 开头开始的连续 token 前缀：
 | prompt-visible diff / 最早分歧 | ✅ API + Dashboard `Prompt` Tab |
 | 成因分类与排名 | ✅ turn 级 `cache_reason`（hit / partial / provider_side / prompt diff）+ `/api/sessions/{id}/causes` |
 | 上游身份传播 | ✅ OpenAI `prompt_cache_key`（缺省填充）、xAI `x-grok-conv-id`、Anthropic `diagnostics.previous_message_id`；DeepSeek 不注入 |
-| 安全优化器（S0–S2） | ✅ 已实现；默认 off，S2 会改变语义 |
+| 安全优化器（S0–S2） | ✅ 已实现；默认 off，S2 会改变语义；baseline TTL 校验 + what-if 预览 |
 | Dashboard 重写 | ⏳ 未开始 |
 
 ---
@@ -164,6 +164,7 @@ client = Anthropic(base_url="http://localhost:9881")
 | `GET` | `/api/turns/{id}/diff` | turn 间字节 diff；无 diff 时返回 `null` |
 | `GET` | `/api/turns/{id}/prompt-diff` | prompt-visible diff + 最早分歧；无上一轮时返回 `null` |
 | `GET` | `/api/turns/{id}/optimized-diff` | raw vs optimized；未优化时返回 `null` |
+| `GET` | `/api/turns/{id}/optimizer-preview?mode=s1\|s2` | what-if 优化预览（不发送上游）：是否应用、baseline、prompt/byte diff |
 | `GET` | `/health` | 健康检查 |
 | 其他 | `/*` | 原样透传到 `UPSTREAM_URL` |
 

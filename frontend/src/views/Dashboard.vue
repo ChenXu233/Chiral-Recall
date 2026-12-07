@@ -14,6 +14,7 @@ import TurnTimeline from '../components/TurnTimeline.vue';
 import DiffViewer from '../components/DiffViewer.vue';
 import PromptDiffViewer from '../components/PromptDiffViewer.vue';
 import CauseRanking from '../components/CauseRanking.vue';
+import OptimizerPreview from '../components/OptimizerPreview.vue';
 
 const sessions = ref<Session[]>([]);
 const selectedSessionId = ref('');
@@ -25,7 +26,7 @@ const promptDiff = ref<PromptDiffResult | null>(null);
 const calibration = ref<Calibration | null>(null);
 const causeSummary = ref<CauseSummary | null>(null);
 const loadingDiff = ref(false);
-const activeTab = ref<'raw' | 'optimized' | 'prompt' | 'causes'>('raw');
+const activeTab = ref<'raw' | 'optimizer' | 'prompt' | 'causes'>('raw');
 
 async function onSessionSelect(id: string) {
   selectedSessionId.value = id;
@@ -88,7 +89,7 @@ async function onTurnSelect(turnNumber: number) {
   if (promptDiff.value && !promptDiff.value.prompt_equal) {
     activeTab.value = 'prompt';
   } else if (optimizedDiff.value) {
-    activeTab.value = 'optimized';
+    activeTab.value = 'optimizer';
   } else {
     activeTab.value = 'raw';
   }
@@ -176,11 +177,11 @@ onMounted(async () => {
                 @click="activeTab = 'prompt'"
               >Prompt</button>
               <button
-                v-if="optimizedDiff"
+                v-if="selectedTurnNumber > 0"
                 class="tab-btn"
-                :class="{ active: activeTab === 'optimized' }"
-                @click="activeTab = 'optimized'"
-              >Optimized</button>
+                :class="{ active: activeTab === 'optimizer' }"
+                @click="activeTab = 'optimizer'"
+              >Optimizer</button>
               <button
                 v-if="causeSummary"
                 class="tab-btn"
@@ -198,11 +199,20 @@ onMounted(async () => {
               :diff="promptDiff"
               :loading="loadingDiff"
             />
-            <DiffViewer
-              v-else-if="activeTab === 'optimized'"
-              :diff="optimizedDiff"
-              :loading="loadingDiff"
-            />
+            <div v-else-if="activeTab === 'optimizer'" class="optimizer-tab">
+              <div v-if="optimizedDiff" class="applied-note">
+                This request was actually optimized. Raw vs optimized body:
+              </div>
+              <DiffViewer
+                v-if="optimizedDiff"
+                :diff="optimizedDiff"
+                :loading="false"
+              />
+              <OptimizerPreview
+                :session-id="selectedSessionId"
+                :turn-number="selectedTurnNumber"
+              />
+            </div>
             <CauseRanking
               v-else-if="activeTab === 'causes'"
               :summary="causeSummary"
@@ -315,6 +325,21 @@ onMounted(async () => {
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+}
+
+.optimizer-tab {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.applied-note {
+  padding: 10px 16px;
+  font-size: 12px;
+  color: #8b949e;
+  border-bottom: 1px solid #21262d;
 }
 
 .diff-tabs {

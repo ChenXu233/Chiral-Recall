@@ -160,6 +160,38 @@ paths:
           description: raw blob not found
           schema:
             type: string
+  /api/turns/{id}/optimizer-preview:
+    get:
+      description: Compute what S1/S2 would change for a turn without sending it upstream
+      produces:
+        - application/json
+      tags:
+        - turns
+      summary: Preview optimizer transformation
+      parameters:
+        - type: string
+          description: 'Turn ID (format: sessionID_turnNumber)'
+          name: id
+          in: path
+          required: true
+        - type: string
+          description: 'Optimizer mode: s0, s1 or s2 (default s2)'
+          name: mode
+          in: query
+      responses:
+        '200':
+          description: OK
+          schema:
+            type: object
+            additionalProperties: true
+        '400':
+          description: invalid turn id or mode
+          schema:
+            type: string
+        '404':
+          description: session or turn blob not found
+          schema:
+            type: string
   /api/turns/{id}/prompt-diff:
     get:
       description: Get prompt-visible diff and earliest divergence
