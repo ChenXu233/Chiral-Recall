@@ -287,7 +287,7 @@ CacheUnit {
 
 - `request_end`：一次成功请求的完整 prompt（用户输入结束位置）。长度 = 响应的 `prompt_tokens`，置信度 `exact`。
 - `output_end`：prompt + 模型输出。实现取当前 prompt 中**最后一条 assistant 消息结束处**为字节边界；只有当前 prompt 以父 prompt 为前缀（append-only）时才记录，长度锚定为 `父 prompt_tokens + 父 completion_tokens`，置信度 `anchored`。客户端把 assistant 消息重新拼回时可能重新 token 化，所以不标 `exact`。
-- `common_prefix`：两个请求的公共前缀；长度 ≥ 最小可缓存长度时持久化。DeepSeek 在 `A+B` / `A+C` 之后会持久化 `A`，对应这个类型。
+- `common_prefix`：两个请求的公共前缀。DeepSeek 在 `A+B` / `A+C` 之后会持久化 `A`，对应这个类型。本地门槛是 256 **字节**（`SetMinCommonBytes`），不是某个 token 最小值——DeepSeek 的最小可缓存长度官方没公开，拿一个编出来的 token 数当门槛，等于用猜测筛掉真实的公共前缀。
 - `fixed_interval`：把 prompt 从起始方向按固定 token 间隔切成单元（只取前 `max` 个边界；尾部边界已被精确的 `request_end` 覆盖）。provider 未公开 block size，所以默认关闭，由 `UNIT_INTERVAL_TOKENS` 显式开启，置信度 `approximate`；校准接口用实际命中 token 的整除比例给出 `suggested_block`。
 
 ### 5.2 命中判定
