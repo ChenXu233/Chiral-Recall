@@ -266,6 +266,13 @@ func planExplicit(plan *Plan, in Input) {
 // key fixed, never about moving bytes inside the prompt.
 func planBreakpoint(plan *Plan, in Input) {
 	appendOnly := in.Previous != nil && in.Current.AppendOnly(in.Previous)
+	// 同 DeepSeek：消息只追加但 tools 块变了，前缀断在 tools 那一段。
+	if appendOnly {
+		if drift := detectToolDrift(in.Current, in.Previous); drift.reordered || drift.definitions {
+			plan.Actions = append(plan.Actions, toolDriftAction(in, drift))
+			return
+		}
+	}
 	if plan.StableMessageIndex < 0 {
 		plan.Actions = append(plan.Actions, Action{
 			Kind:         KindNothing,
@@ -318,6 +325,12 @@ func planPrefixUnit(plan *Plan, in Input) {
 		return
 	}
 	if in.Current.AppendOnly(in.Previous) {
+		// AppendOnly 只看消息。tools 块在缓存顺序上排在消息前面，所以它变了
+		// 前缀就在那里断——这时候说「provider 侧问题」是把能改的说成不能改。
+		if drift := detectToolDrift(in.Current, in.Previous); drift.reordered || drift.definitions {
+			plan.Actions = append(plan.Actions, toolDriftAction(in, drift))
+			return
+		}
 		plan.Actions = append(plan.Actions, Action{
 			Kind:         KindNothing,
 			Summary:      "append-only turn; it already contains the previous request's unit",
@@ -358,6 +371,102 @@ func planPrefixUnit(plan *Plan, in Input) {
 			ExpectedRecoveredTokens: plan.StableBoundaryTokens - in.CachedTokens,
 		})
 	}
+}
+
+// toolDrift 说明 tools 块在两轮之间发生了什么。缓存顺序里 tools 排在消息之前，
+// 所以这里任何变化都会让后面的每条消息失效；而 AppendOnly 只看消息，
+// 会把它误判成「只追加」。
+type toolDrift struct {
+	reordered   bool // 同一定义换了位置
+	definitions bool // 定义本身被改写了
+	index       int  // 第一个对不上的工具下标，-1 表示没有差异
+}
+
+func detectToolDrift(current, previous *promptview.View) toolDrift {
+	drift := toolDrift{index: -1}
+	if current == nil || previous == nil {
+		return drift
+	}
+	a, b := current.Tools, previous.Tools
+	limit := len(a)
+	if len(b) < limit {
+		limit = len(b)
+	}
+	for i := 0; i < limit; i++ {
+		if !promptview.ToolDefinitionsEqual(a[i], b[i]) {
+			drift.index = i
+			break
+		}
+	}
+	if drift.index < 0 {
+		if len(a) == len(b) {
+			return drift
+		}
+		drift.index = limit
+	}
+	if sameToolSet(a, b) {
+		drift.reordered = true
+	} else {
+		drift.definitions = true
+	}
+	return drift
+}
+
+// sameToolSet 判断两组工具是不是只是顺序不同。
+func sameToolSet(a, b []types.Tool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	remaining := make([]types.Tool, len(b))
+	copy(remaining, b)
+	for _, left := range a {
+		found := -1
+		for i, right := range remaining {
+			if promptview.ToolDefinitionsEqual(left, right) {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
+			return false
+		}
+		remaining = append(remaining[:found], remaining[found+1:]...)
+	}
+	return len(remaining) == 0
+}
+
+// toolDriftAction 把 tools 块的变化翻译成一个真能做的动作。
+// 恢复上一轮的 tools 块之后，上一轮整段 prompt 又能当成本轮的前缀。
+func toolDriftAction(in Input, drift toolDrift) Action {
+	reusable := tokensForBytes(in, len(in.Previous.PromptText()))
+	action := Action{
+		ExpectedRecoveredTokens: reusable - in.CachedTokens,
+	}
+	if drift.index >= 0 {
+		index := drift.index
+		action.ToolIndex = &index
+	}
+	if drift.reordered {
+		action.Kind = KindReorderTools
+		action.Summary = "put the tools array back in the order the previous turn used"
+		action.SemanticRisk = RiskLow
+		action.Detail = fmt.Sprintf(
+			"tools[%d] moved. The tools block is cached in front of the messages, so reordering it ends the reusable prefix there even though every message is unchanged; restoring the order brings the whole previous prompt back as a prefix (~%d tokens).",
+			drift.index, reusable)
+	} else {
+		action.Kind = KindKeepUnitPrefix
+		action.Summary = "make the tools block byte-identical to the previous turn"
+		action.SemanticRisk = RiskMedium
+		action.Detail = fmt.Sprintf(
+			"the tool definition at tools[%d] differs from the previous turn. The tools block precedes the messages in cache order, so the shared prefix stops there; reverting the edit restores ~%d tokens of reusable prefix, keeping it means the prefix restarts.",
+			drift.index, reusable)
+	}
+	if minimum := in.Rule.MinCacheTokens; minimum > 0 && reusable < minimum {
+		action.Blocker = fmt.Sprintf(
+			"the reusable prefix would be about %d tokens, below the %d-token minimum", reusable, minimum)
+		action.ExpectedRecoveredTokens = 0
+	}
+	return action
 }
 
 func planGeneric(plan *Plan, in Input) {
