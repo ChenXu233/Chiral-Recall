@@ -24,13 +24,20 @@ builds:
     goarch:
       - amd64
       - arm64
+      - arm
+    goarm:
+      - "7"
+    # arm 只发 linux（armv7 软路由/ARM 小主机），darwin/windows 的 32 位 arm 没有实际用户
     ignore:
+      - goos: darwin
+        goarch: arm
       - goos: windows
-        goarch: arm64
+        goarch: arm
 
 archives:
   - id: archive
-    name_template: "{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}"
+    # 与 scripts/package.sh 的命名保持一致：armv7 这类带主版本的补 vN
+    name_template: "{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}"
     formats:
       - tar.gz
     format_overrides:
@@ -56,13 +63,15 @@ release:
     |------|------|------|
     | Linux | amd64 | `chiral-recall-linux-amd64.tar.gz` |
     | Linux | arm64 | `chiral-recall-linux-arm64.tar.gz` |
+    | Linux | armv7 | `chiral-recall-linux-armv7.tar.gz` |
     | macOS | Intel | `chiral-recall-darwin-amd64.tar.gz` |
     | macOS | Apple Silicon | `chiral-recall-darwin-arm64.tar.gz` |
     | Windows | amd64 | `chiral-recall-windows-amd64.zip` |
+    | Windows | arm64 | `chiral-recall-windows-arm64.zip` |
 
     ```bash
     # 解压后运行
-    export UPSTREAM_URL=https://api.anthropic.com
+    export UPSTREAM_URL=https://api.deepseek.com
     ./chiral-recall
     ```
 
