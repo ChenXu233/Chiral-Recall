@@ -1,0 +1,240 @@
+/* ==========================================================================
+   tokens.css — 唯一允许出现颜色的地方
+   --------------------------------------------------------------------------
+   亮色 / 暗色两套语义令牌，组件只消费 var(--cr-*)。
+   主题解析顺序：
+     1. <html data-theme="light|dark">  显式选择（用户手动切换）
+     2. 无 data-theme 时跟随 prefers-color-scheme（system 模式）
+   ========================================================================== */
+
+:root {
+  /* ---- 与主题无关的标度 ---- */
+  --cr-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --cr-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+
+  --cr-text-2xs: 10px;
+  --cr-text-xs: 11px;
+  --cr-text-sm: 12px;
+  --cr-text-md: 13px;
+  --cr-text-base: 14px;
+  --cr-text-lg: 16px;
+  --cr-text-xl: 20px;
+  --cr-text-2xl: 26px;
+
+  --cr-space-1: 4px;
+  --cr-space-2: 8px;
+  --cr-space-3: 12px;
+  --cr-space-4: 16px;
+  --cr-space-5: 20px;
+  --cr-space-6: 24px;
+  --cr-space-7: 32px;
+  --cr-space-8: 40px;
+
+  --cr-radius-xs: 4px;
+  --cr-radius-sm: 6px;
+  --cr-radius-md: 10px;
+  --cr-radius-lg: 14px;
+  --cr-radius-pill: 999px;
+
+  --cr-dur-fast: 120ms;
+  --cr-dur-base: 180ms;
+
+  --cr-sidebar-w: 288px;
+  --cr-turns-w: 268px;
+  --cr-topbar-h: 52px;
+
+  /* ---- 亮色（默认） ---- */
+  color-scheme: light;
+
+  --cr-bg: #f6f7f9;
+  --cr-bg-panel: #ffffff;
+  --cr-bg-raised: #ffffff;
+  --cr-bg-sunken: #f0f2f5;
+  --cr-bg-hover: #eef1f5;
+  --cr-bg-active: #e4e9f0;
+  --cr-bg-overlay: rgba(15, 23, 42, 0.42);
+
+  --cr-border: #dfe3ea;
+  --cr-border-subtle: #e8ecf1;
+  --cr-border-strong: #c6cdd8;
+
+  --cr-text: #14181f;
+  --cr-text-dim: #5b6675;
+  --cr-text-faint: #8b95a3;
+  --cr-text-invert: #ffffff;
+
+  --cr-accent: #2563eb;
+  --cr-accent-hover: #1d4ed8;
+  --cr-accent-soft: rgba(37, 99, 235, 0.1);
+  --cr-accent-border: rgba(37, 99, 235, 0.32);
+  --cr-on-accent: #ffffff;
+
+  --cr-ok: #15803d;
+  --cr-ok-soft: rgba(21, 128, 61, 0.1);
+  --cr-ok-border: rgba(21, 128, 61, 0.28);
+
+  --cr-warn: #a16207;
+  --cr-warn-soft: rgba(161, 98, 7, 0.12);
+  --cr-warn-border: rgba(161, 98, 7, 0.28);
+
+  --cr-danger: #c2263a;
+  --cr-danger-soft: rgba(194, 38, 58, 0.1);
+  --cr-danger-border: rgba(194, 38, 58, 0.26);
+
+  --cr-violet: #7c3aed;
+  --cr-violet-soft: rgba(124, 58, 237, 0.1);
+  --cr-violet-border: rgba(124, 58, 237, 0.26);
+
+  --cr-code-bg: #f7f8fa;
+  --cr-code-text: #24292f;
+  --cr-code-border: #e2e6ec;
+  --cr-code-gutter: #f0f2f5;
+
+  --cr-diff-add-bg: #e6f6ea;
+  --cr-diff-add-text: #14532d;
+  --cr-diff-del-bg: #fdeaea;
+  --cr-diff-del-text: #7f1d1d;
+  --cr-diff-hunk-text: #1d4ed8;
+
+  --cr-scrollbar: #c9d0da;
+  --cr-scrollbar-hover: #aeb7c4;
+
+  --cr-shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --cr-shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08);
+  --cr-shadow-lg: 0 18px 40px rgba(16, 24, 40, 0.14);
+
+  --cr-focus-ring: 0 0 0 2px var(--cr-bg-panel), 0 0 0 4px var(--cr-accent-border);
+}
+
+/* ---- 跟随系统：暗色 ---- */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --cr-bg: #0b0e14;
+    --cr-bg-panel: #10141b;
+    --cr-bg-raised: #151a23;
+    --cr-bg-sunken: #080b10;
+    --cr-bg-hover: #1a212c;
+    --cr-bg-active: #222b38;
+    --cr-bg-overlay: rgba(3, 6, 11, 0.66);
+
+    --cr-border: #222a36;
+    --cr-border-subtle: #1a212b;
+    --cr-border-strong: #33404f;
+
+    --cr-text: #dfe6ef;
+    --cr-text-dim: #94a2b3;
+    --cr-text-faint: #64717f;
+    --cr-text-invert: #0b0e14;
+
+    --cr-accent: #6aa9ff;
+    --cr-accent-hover: #8ab9ff;
+    --cr-accent-soft: rgba(106, 169, 255, 0.14);
+    --cr-accent-border: rgba(106, 169, 255, 0.36);
+    --cr-on-accent: #06101c;
+
+    --cr-ok: #4ac06a;
+    --cr-ok-soft: rgba(74, 192, 106, 0.14);
+    --cr-ok-border: rgba(74, 192, 106, 0.32);
+
+    --cr-warn: #dfa72a;
+    --cr-warn-soft: rgba(223, 167, 42, 0.14);
+    --cr-warn-border: rgba(223, 167, 42, 0.32);
+
+    --cr-danger: #ff6b6b;
+    --cr-danger-soft: rgba(255, 107, 107, 0.14);
+    --cr-danger-border: rgba(255, 107, 107, 0.3);
+
+    --cr-violet: #b894ff;
+    --cr-violet-soft: rgba(184, 148, 255, 0.14);
+    --cr-violet-border: rgba(184, 148, 255, 0.3);
+
+    --cr-code-bg: #0d1117;
+    --cr-code-text: #c9d1d9;
+    --cr-code-border: #222a36;
+    --cr-code-gutter: #151a23;
+
+    --cr-diff-add-bg: #12351f;
+    --cr-diff-add-text: #b9ecc6;
+    --cr-diff-del-bg: #3a1417;
+    --cr-diff-del-text: #f5c2c2;
+    --cr-diff-hunk-text: #6aa9ff;
+
+    --cr-scrollbar: #2b3644;
+    --cr-scrollbar-hover: #3b4859;
+
+    --cr-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
+    --cr-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45);
+    --cr-shadow-lg: 0 22px 48px rgba(0, 0, 0, 0.6);
+  }
+}
+
+/* ---- 显式选择：暗色（覆盖系统设置） ---- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --cr-bg: #0b0e14;
+  --cr-bg-panel: #10141b;
+  --cr-bg-raised: #151a23;
+  --cr-bg-sunken: #080b10;
+  --cr-bg-hover: #1a212c;
+  --cr-bg-active: #222b38;
+  --cr-bg-overlay: rgba(3, 6, 11, 0.66);
+
+  --cr-border: #222a36;
+  --cr-border-subtle: #1a212b;
+  --cr-border-strong: #33404f;
+
+  --cr-text: #dfe6ef;
+  --cr-text-dim: #94a2b3;
+  --cr-text-faint: #64717f;
+  --cr-text-invert: #0b0e14;
+
+  --cr-accent: #6aa9ff;
+  --cr-accent-hover: #8ab9ff;
+  --cr-accent-soft: rgba(106, 169, 255, 0.14);
+  --cr-accent-border: rgba(106, 169, 255, 0.36);
+  --cr-on-accent: #06101c;
+
+  --cr-ok: #4ac06a;
+  --cr-ok-soft: rgba(74, 192, 106, 0.14);
+  --cr-ok-border: rgba(74, 192, 106, 0.32);
+
+  --cr-warn: #dfa72a;
+  --cr-warn-soft: rgba(223, 167, 42, 0.14);
+  --cr-warn-border: rgba(223, 167, 42, 0.32);
+
+  --cr-danger: #ff6b6b;
+  --cr-danger-soft: rgba(255, 107, 107, 0.14);
+  --cr-danger-border: rgba(255, 107, 107, 0.3);
+
+  --cr-violet: #b894ff;
+  --cr-violet-soft: rgba(184, 148, 255, 0.14);
+  --cr-violet-border: rgba(184, 148, 255, 0.3);
+
+  --cr-code-bg: #0d1117;
+  --cr-code-text: #c9d1d9;
+  --cr-code-border: #222a36;
+  --cr-code-gutter: #151a23;
+
+  --cr-diff-add-bg: #12351f;
+  --cr-diff-add-text: #b9ecc6;
+  --cr-diff-del-bg: #3a1417;
+  --cr-diff-del-text: #f5c2c2;
+  --cr-diff-hunk-text: #6aa9ff;
+
+  --cr-scrollbar: #2b3644;
+  --cr-scrollbar-hover: #3b4859;
+
+  --cr-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --cr-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45);
+  --cr-shadow-lg: 0 22px 48px rgba(0, 0, 0, 0.6);
+}
+
+/* ---- 显式选择：亮色（覆盖系统设置） ---- */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
