@@ -179,7 +179,8 @@ func (d *Dashboard) handleCalibration(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if _, err := d.sqlite.GetSession(id); err != nil {
+	session, err := d.sqlite.GetSession(id)
+	if err != nil {
 		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
@@ -188,10 +189,17 @@ func (d *Dashboard) handleCalibration(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// The reverse-inference layer sits next to the calibration numbers: the
+	// calibration says how far the prediction was off, the inference says why
+	// (block size, minimum length, retention) in terms the provider reported.
+	inference, rule := sessionInference(d.sqlite, d.blobs, session, turns)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"session_id":  id,
 		"calibration": calib.Summarize(turns),
+		"rule":        describeRule(rule),
+		"effective":   describeRule(rule.WithInferred(inference.BlockUpperTokens, 0)),
+		"inferred":    inference,
 	})
 }
 

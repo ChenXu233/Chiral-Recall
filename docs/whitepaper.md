@@ -13,7 +13,7 @@
 2. [Provider 缓存模型](#2-provider-缓存模型)
 3. [Prompt View：什么才算“变了”](#3-prompt-view什么才算变了)
 4. [请求前缀 DAG 与 Session 身份](#4-请求前缀-dag-与-session-身份)
-5. [缓存单元模型（DeepSeek 主目标）](#5-缓存单元模型deepseek-主目标)
+5. [缓存单元模型与规则反推](#5-缓存单元模型与规则反推)
 6. [差异诊断：从“字节”回到“前缀”](#6-差异诊断从字节回到前缀)
 7. [优化器：前缀保持，语义安全](#7-优化器前缀保持语义安全)
 8. [观测、数据模型与 API](#8-观测数据模型与-api)
@@ -243,7 +243,7 @@ n-gram 相似度仍然有用，但只用于：
 
 ---
 
-## 5. 缓存单元模型（DeepSeek 主目标）
+## 5. 缓存单元模型与规则反推
 
 这是整个项目的核心。没有 tokenizer 时，模型是**近似**的；有 tokenizer 时，模型是**精确**的。两种模式都保留，UI 必须区分。
 
@@ -336,6 +336,63 @@ suggested_block       = 观测到 ≥5 次命中且整除比例 ≥80% 时的候
 同时返回 `hints`：覆盖率不足、预测长期偏高/偏低、命中判定不一致时给出直白说明。界面必须显示“这些是 predicted，usage 才是事实”；偏差大时明确写“本地预测不可信”。
 
 `suggested_block` 只用来决定是否开启 `UNIT_INTERVAL_TOKENS`，不能反过来修改历史 turn。
+
+### 5.7 反向推断：从 usage 反推分区规则
+
+前六节假定你**知道** provider 的规则。实际部署里更常见的是：只拿到一个
+OpenAI-compatible 网关地址，不知道它背的是谁、block 多大、最小可缓存多长。
+
+反推层（`internal/reverse`）只做一件事：把 provider 自己报的数字变成规则，且
+**每个数字都带区间和出处**，绝不猜。
+
+| 反推量 | 证据 | 结论形式 |
+|---|---|---|
+| block 粒度 | 所有观测到的命中 token 都必须被真实 block 整除 | `block_upper_tokens` + `block_divisors`（能同时整除的候选全列出来） |
+| 最小可缓存长度 | 最小命中 token 是上界；稳定前缀却 miss 的长度是下界 | `min_cache_tokens_upper` / `_lower` |
+| TTL | 稳定前缀在 gap G 仍命中 ⇒ TTL ≥ G；同前缀在 gap G miss ⇒ TTL < G | `ttl_lower_seconds` / `ttl_upper_seconds` + `ttl_reason` |
+| 稳定前缀 | 所有观测 prompt 的**字节**公共前缀 | `stable_prefix_bytes`（量出来的，不是估出来的） |
+| 分词率 | 任一有命中且有 prompt 的 turn：prompt_tokens / 字节数 | `tokens_per_byte` |
+
+几条硬规则：
+
+- **命中数互斥即无解**：若观测到的命中数找不到任何已知 stride 能同时整除，返回
+  “未知”，不给近似值。
+- **候选多于一个要说出来**：1024/2048 两个命中同时被 1024 和 128 整除，就只能说
+  “block 是 1024 或它更细的约数”，不能拍板。
+- **命中数少就降置信度**：< 3 个命中、或 block 仍有多个候选，置信度停在 `low`。
+- **规则表只记有出处的值**：`internal/cacherule` 里每个数字标 `declared` /
+  `documented` / `inferred`；反推得到的值覆盖文档值，文档值填补反推还没覆盖的部分。
+- **模型名优先于适配器名**：DeepSeek 模型走的是 OpenAI-compatible 路径，适配器说
+  `openai`，缓存行为却是 prefix-unit；按适配器套 breakpoint 规则会得出完全相反的结论。
+
+### 5.8 修复计划：先出计划，再谈改写
+
+反推给出“分区长什么样”，修复层（`internal/repair`）回答“那我该怎么改”。
+两者都只读：`GET /api/turns/{id}/repair-plan` 返回计划，不改请求、不发上游。
+
+按 provider 族决定动作集合：
+
+| 族 | 首要动作 | 语义风险 | 说明 |
+|---|---|---|---|
+| `explicit`（Anthropic） | 在稳定前缀末尾放 / 移动 `cache_control` | none | 标记只影响缓存，不改 prompt 文本 |
+| `breakpoint`（OpenAI / xAI） | 保持前缀字节稳定 + 路由键不变 | none | 前缀已经是命中条件，能改的只有“别动它” |
+| `prefix_unit`（DeepSeek） | 保留共享前缀，把变化作为新尾部追加 | medium | 模型会看到不同的文本，必须显式标注 |
+| `unknown` | 保持前缀稳定 | none | 没有规则就不承诺 |
+
+计划的三个字段是它可以被采信的原因：
+
+- `expected_recovered_tokens`：按稳定前缀 token 数减去已有命中，**封顶在 wasted
+  tokens**；
+- `blocker`：稳定前缀低于 provider 最小可缓存长度时，计划直接写“标记在那里什么都
+  不会缓存”，并把可回收 token 归零，而不是画一个大饼；
+- `semantic_risk`：`none`（不改 prompt 文本）/`low`（只改顺序）/`medium`（模型读到
+  不同内容）。S3 那类“改写历史消息”的动作不会被计划出来。
+
+另外两条不做的事：
+
+- 计划不会把 `cache_control` 标在会漂移的尾部（每轮都变的消息会让每次写都是新前缀）；
+- 计划不会建议增加标记来换命中：写缓存有溢价（Anthropic 约 1.25x 输入价，1h TTL 约
+  2x），标记只在前缀被复用时才划算，这条会写进 `notes`。
 
 ---
 
@@ -506,6 +563,8 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 - `GET /api/turns/{id}/diff?mode=prompt|bytes|optimized`；
 - `GET /api/sessions/{id}/calibration`：预测 vs actual 校准（已实现）；
 - `GET /api/sessions/{id}/causes`：成因排名与 wasted tokens（已实现）；
+- `GET /api/sessions/{id}/cache-rule`：规则表 + 反推结果（已实现）；
+- `GET /api/turns/{id}/repair-plan`：修复计划（已实现，只读）；
 - `GET /api/sessions/{id}/cost`：按配置价格估算 actual / full / saved / wasted（已实现）；
 - `GET /api/turns/{id}/optimizer-preview?mode=s1|s2`：优化 what-if 预览（已实现）；
 - `GET /api/units?session_id=`：单元时间线；
@@ -553,7 +612,10 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 - streaming / non-streaming 的 usage 结果一致；
 - 顶层 key 重排 / 空白变化 → `http_only`，不进入 cause ranking；
 - system 时间戳变化 → `dynamic_content` + 真实 miss；
-- 优化器关闭时，转发字节与客户端请求一致（除代理必要的 header / framing）。
+- 优化器关闭时，转发字节与客户端请求一致（除代理必要的 header / framing）；
+- 命中数找不到公共约数时，反推返回“未知 block”，不返回近似值；
+- 稳定前缀低于 provider 最小长度时，修复计划给出 blocker 且可回收 token 为 0；
+- `repair-plan` 对不存在的 turn 返回 404，而不是一份看起来健康的空计划。
 
 ### 10.2 指标目标（不是当前结果）
 
@@ -589,6 +651,8 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 | 成本换算 | 已实现：部署方配置 `PRICE_*` 后，`/api/sessions/{id}/cost` 与 Dashboard `Cost` Tab 给出 approximate actual / saved / wasted |
 | 安全优化器（S0–S2） | 已实现；默认 off，S2 显式开启且会改变语义；baseline TTL 校验与 what-if 预览已实现 |
 | 三层身份（session / prefix / client） | 上游传播 + client alias 重挂载与质量标记（valid / unstable / conflict / fake）均已实现 |
+| 缓存规则反推 | 已实现：`internal/cacherule` 规则表 + `internal/reverse` 反推（block 区间、最小长度上下界、TTL 区间、稳定前缀、分词率），带 evidence/warnings；`/api/sessions/{id}/cache-rule` 与 calibration 响应 |
+| 修复计划器 | 已实现：`internal/repair` 按 provider 族出计划（动作 / 语义风险 / 可回收 token / blocker），`/api/turns/{id}/repair-plan`；只出计划不改请求 |
 | Dashboard 重写 | 已重写：会话/KPI/轮次 + Raw / Prompt / Optimizer / Causes / Calibration 视图 |
 
 路线：
