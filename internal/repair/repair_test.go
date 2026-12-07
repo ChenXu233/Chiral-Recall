@@ -1,6 +1,7 @@
 package repair
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/cacherule"
@@ -257,5 +258,56 @@ func TestBuildSeesTopLevelCacheControl(t *testing.T) {
 		if action.Kind == KindAddBreakpoint {
 			t.Fatal("a request that already carries cache_control must not be told to add one")
 		}
+	}
+}
+
+// tools 换序时消息一条没变，AppendOnly 会返回 true；但缓存确实从 tools 那一段
+// 就断了。把这种情况说成「provider 侧问题、请求里改不了」是错的最贵的一种——
+// 用户明明能改。
+func TestBuildDeepSeekToolsReorderedIsNotAppendOnly(t *testing.T) {
+	head := types.Message{Role: "system", Content: bigText(3000)}
+	question := types.Message{Role: "user", Content: "why is the cache missing"}
+	rule, _ := cacherule.Lookup("deepseek", "deepseek-chat")
+
+	toolA := types.Tool{Name: "read_file", Raw: json.RawMessage(`{"type":"function","function":{"name":"read_file","description":"read a file"}}`)}
+	toolB := types.Tool{Name: "grep_repo", Raw: json.RawMessage(`{"type":"function","function":{"name":"grep_repo","description":"search the repo"}}`)}
+
+	previous := &promptview.View{
+		Provider: "deepseek", Model: "deepseek-chat",
+		Messages: []types.Message{head, question},
+		Tools:    []types.Tool{toolA, toolB},
+	}
+	// 真实的触发场景是「消息还是只追加，但 tools 被换了序」：AppendOnly 只看
+	// 消息，因此这里会返回 true，而缓存其实从 tools 那一段就断了。
+	current := &promptview.View{
+		Provider: "deepseek", Model: "deepseek-chat",
+		Messages: []types.Message{head, question,
+			{Role: "assistant", Content: "because the tools array moved"},
+			{Role: "user", Content: "so what do I change"}},
+		Tools: []types.Tool{toolB, toolA},
+	}
+
+	plan := Build(Input{
+		Provider:     "deepseek",
+		Model:        "deepseek-chat",
+		Current:      current,
+		Previous:     previous,
+		Rule:         rule,
+		Inference:    reverse.Inference{StablePrefixBytes: len(previous.PromptThroughMessage(0)), TokensPerByte: 0.25, HitSamples: 2},
+		PromptTokens: 1000,
+		CachedTokens: 0,
+	})
+
+	for _, action := range plan.Actions {
+		if action.Kind == KindProviderSide {
+			t.Fatalf("a reordered tools array is fixable in the request; blaming the provider lies: %+v", plan.Actions)
+		}
+	}
+	action := firstAction(t, plan, KindReorderTools)
+	if action.ToolIndex == nil {
+		t.Fatalf("the plan must point at the first tool that moved, got %+v", action)
+	}
+	if action.SemanticRisk != RiskLow {
+		t.Fatalf("reordering tools only changes order, got risk %q", action.SemanticRisk)
 	}
 }

@@ -123,3 +123,19 @@ export function byteSourceLabel(source: string | undefined): string {
   if (source === 'declared' || source === 'documented') return '官方文档';
   return '未知来源';
 }
+
+/** 修复动作类型：中文短标签；英文标识仍放在 title 里方便对日志。 */
+const REPAIR_KIND: Record<string, { short: string; hint: string }> = {
+  nothing: { short: '无需改动', hint: '这一轮没有能在请求里做的修复' },
+  add_breakpoint: { short: '加缓存标记', hint: '在稳定前缀末尾加一个 cache_control' },
+  move_breakpoint: { short: '挪缓存标记', hint: '把 cache_control 挪到真正稳定的边界上' },
+  reorder_tools: { short: '恢复工具顺序', hint: 'tools 块按上一轮的顺序发；只改顺序，不改内容' },
+  keep_unit_prefix: { short: '保住前缀', hint: '共享前缀别动，把变化追加到尾部' },
+  evict_dynamic_content: { short: '移出动态内容', hint: '把时间戳 / request-id 挪出前缀' },
+  below_minimum: { short: '低于门槛', hint: '前缀太短，达不到 provider 的最小可缓存长度' },
+  provider_side: { short: 'provider 侧', hint: '前缀没变却没命中，问题在上游而不是请求' },
+};
+
+export function repairKindTerm(kind: string): { short: string; hint: string } {
+  return REPAIR_KIND[kind] ?? { short: kind.replace(/_/g, ' '), hint: '未收录的动作类型，原样显示' };
+}

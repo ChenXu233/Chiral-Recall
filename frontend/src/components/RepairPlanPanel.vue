@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { RepairAction, RepairPlanResponse } from '../types';
-import { riskTerm } from '../lib/labels';
+import { repairKindTerm, riskTerm } from '../lib/labels';
 import { formatTokens } from '../lib/format';
 
 const props = defineProps<{
@@ -16,7 +16,7 @@ const actionable = computed(() => actions.value.filter((action) => !action.block
 const blocked = computed(() => actions.value.filter((action) => action.blocker));
 
 function kindLabel(kind: string): string {
-  return kind.replace(/_/g, ' ');
+  return repairKindTerm(kind).short;
 }
 
 /**
@@ -89,7 +89,10 @@ function actionKey(action: RepairAction, index: number): string {
             class="action"
           >
             <header class="action__head">
-              <span class="cr-chip cr-chip--mono">{{ kindLabel(action.kind) }}</span>
+              <span
+                class="cr-chip cr-chip--mono"
+                :title="`${action.kind} · ${repairKindTerm(action.kind).hint}`"
+              >{{ kindLabel(action.kind) }}</span>
               <span class="cr-chip" :class="`cr-chip--${riskTerm(action.semantic_risk).tone}`">
                 {{ riskTerm(action.semantic_risk).short }}
               </span>
@@ -116,7 +119,10 @@ function actionKey(action: RepairAction, index: number): string {
             class="action action--blocked"
           >
             <header class="action__head">
-              <span class="cr-chip cr-chip--mono">{{ kindLabel(action.kind) }}</span>
+              <span
+                class="cr-chip cr-chip--mono"
+                :title="`${action.kind} · ${repairKindTerm(action.kind).hint}`"
+              >{{ kindLabel(action.kind) }}</span>
               <span class="cr-chip cr-chip--danger">暂时做不了</span>
             </header>
             <p class="action__summary">{{ action.summary }}</p>
