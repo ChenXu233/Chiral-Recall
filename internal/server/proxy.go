@@ -492,11 +492,13 @@ func (p *Proxy) backfillTurn(in turnBackfill) {
 		}
 	}
 
+	previous := p.loadPreviousRequest(in, parent)
 	promptKind := ""
-	if parent != nil && in.view != nil {
-		// The prompt-visible change against the DAG parent. http_only (top-level
-		// JSON order/whitespace) is recorded but never treated as a miss cause.
-		result := promptdiff.Compare(promptview.FromRequest(parent.req), in.view, parent.raw, in.rawBody)
+	if previous != nil && in.view != nil {
+		// The prompt-visible change against the previous turn. http_only
+		// (top-level JSON order/whitespace) is recorded but never treated as a
+		// miss cause.
+		result := promptdiff.Compare(promptview.FromRequest(previous.req), in.view, previous.raw, in.rawBody)
 		promptKind = string(result.Kind)
 	}
 	promptTokens, cachedTokens := 0, 0
@@ -572,6 +574,26 @@ func (p *Proxy) loadParentRequest(in turnBackfill) *parentRequest {
 		raw:    raw,
 		prompt: promptview.FromRequest(req).PromptText(),
 	}
+}
+
+// loadPreviousRequest returns the request one turn earlier in the session: it
+// is what the client most likely saw last, so comparing against it explains
+// suffix edits and branch rewrites. The DAG parent is only a fallback (and the
+// source of cache units) because it is, by definition, a strict prefix and
+// would always make the prompt diff look append-only.
+func (p *Proxy) loadPreviousRequest(in turnBackfill, fallback *parentRequest) *parentRequest {
+	if in.turnNumber <= 1 {
+		return fallback
+	}
+	raw, err := p.blobs.Load(in.sessionID, in.turnNumber-1, "raw")
+	if err != nil {
+		return fallback
+	}
+	req, err := adapter.Decode(in.provider, raw)
+	if err != nil {
+		return fallback
+	}
+	return &parentRequest{req: req, raw: raw, prompt: promptview.FromRequest(req).PromptText()}
 }
 
 // observeUnits records cache prefix units for a completed request: the exact

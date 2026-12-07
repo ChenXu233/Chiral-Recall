@@ -372,6 +372,8 @@ PromptDiff {
 
 缓存是前缀匹配，所以**最早**的 prompt-visible 变化决定 miss 起点；后面的变化可能是“陪跑”。原因排序必须按 `first_divergence` 的位置，而不是按 diff 行数或“哪个字段看起来更严重”。
 
+对比对象必须是**客户端实际看到的上一条请求**（turn N-1），而不是 DAG parent：parent 按定义是当前 prompt 的严格前缀，拿它做 diff 结果永远是 `append_only`，会把“改写最后一条消息”错判成“只追加”。只有 turn N-1 缺失（分支跳号）时才回退到 DAG parent。
+
 如果 `prompt_diff` 为空但 actual miss：
 
 - 检查单元是否过期 / 未持久化 / persist_delay；
@@ -578,15 +580,15 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 | 成因分类与排名 | 已实现：turn 级 `cache_reason` + provider diagnostics；`/api/sessions/{id}/causes` 聚合 wasted tokens |
 | 安全优化器（S0–S2） | 已实现；默认 off，S2 显式开启且会改变语义；baseline TTL 校验与 what-if 预览已实现 |
 | 三层身份（session / prefix / client） | 上游传播已实现（OpenAI `prompt_cache_key` / xAI header / Anthropic `previous_message_id`）；client id 质量标记未实现 |
-| Dashboard 重写 | 未开始 |
+| Dashboard 重写 | 已重写：会话/KPI/轮次 + Raw / Prompt / Optimizer / Causes / Calibration 视图 |
 
 路线：
 
 1. **兼容层**：OpenAI-compatible 路由 / 流式 / usage / passthrough / append-only / 统计。
 2. **算法层**：PromptView、请求 DAG、DeepSeek 四种缓存单元、校准聚合（已落地；`fixed_interval` 需显式开启）。
-3. **诊断层**：prompt_diff、最早分歧、cause ranking 已实现（API + Dashboard Causes Tab）；成因与成本换算、Dashboard 重写待补。
+3. **诊断层**：prompt_diff、最早分歧、cause ranking 已实现（API + Dashboard Causes Tab）；成因与成本换算待补。
 4. **优化层**：S0–S2、baseline/unit TTL 校验、what-if 预览（API + Optimizer Tab）已实现；S3 明确不做。
-5. **UI**：重写 Dashboard，按“原因 → 证据 → 成本”组织。
+5. **UI**：已重写 Dashboard（原因 → 证据 → 成本）；后续补成本换算与实时刷新。
 
 明确的 non-goals：
 

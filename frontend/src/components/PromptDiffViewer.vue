@@ -43,6 +43,25 @@ defineProps<{
         </div>
       </div>
 
+      <div v-if="!diff.first_divergence" class="explain">
+        <template v-if="diff.kind === 'append_only'">
+          Only appended messages. The previous prompt is a byte prefix of this one, so the
+          provider should serve the previous request's cached unit (see Causes for the actual
+          outcome).
+        </template>
+        <template v-else-if="diff.kind === 'identical'">
+          The prompt is byte-identical to the previous request in this branch. A miss here is
+          provider-side (TTL, persistence, or routing).
+        </template>
+        <template v-else-if="diff.kind === 'http_only'">
+          The prompt-visible content is equal; only top-level JSON bytes differ. This is not a
+          cache-miss cause.
+        </template>
+        <template v-else>
+          No prompt-visible divergence was found for this comparison.
+        </template>
+      </div>
+
       <div v-if="diff.changes && diff.changes.length" class="changes">
         <span class="label">changes</span>
         <span v-for="change in diff.changes" :key="change" class="change">{{ change }}</span>
@@ -106,6 +125,17 @@ defineProps<{
 .badge.changed {
   background: #d2992233;
   color: #d29922;
+}
+
+.explain {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-dim);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
 }
 
 .divergence {

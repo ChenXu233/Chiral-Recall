@@ -144,7 +144,7 @@ func loadConfig() Config {
 		UpstreamProvider:   getEnv("UPSTREAM_PROVIDER", ""),
 		Port:               getEnvInt("PORT", 9881),
 		DataDir:            getEnv("DATA_DIR", "/data"),
-		TTLSeconds:         getEnvInt("TTL_SECONDS", 300),
+		TTLSeconds:         getEnvInt("TTL_SECONDS", 86400),
 		UnitTTLSeconds:     getEnvInt("UNIT_TTL_SECONDS", 21600),
 		UnitIntervalTokens: getEnvInt("UNIT_INTERVAL_TOKENS", 0),
 		OptimizerMode:      optimizerModeFromEnv(),

@@ -1,46 +1,81 @@
-# Dashboard 使用指南（原型）
+# Dashboard 使用指南
 
-> **状态**：当前 Dashboard 是原型，前端重写尚未开始。
-> **日期**：2026-12-06
-> **读者**：想现在就用现有界面看数据的人
-> **口径**：界面展示的是代理记录的本地数据；缓存是否命中的事实以响应 usage 为准。
+> **状态**：界面已重写（Vue 3）。数据来自代理本地记录；缓存是否命中的事实以响应 usage 为准。
+> **日期**：2026-12-07
+> **读者**：想用 Dashboard 排查“为什么没命中 / 命中了多少”的人
 
-## 现在能做什么
+## 布局
 
-浏览器打开 `http://localhost:9881/dashboard`：
+浏览器打开 `http://localhost:9881/dashboard`。
 
-![Dashboard 原型](images/01-dashboard-overview.png)
+![会话视图](images/02-dashboard-session.png)
 
-- **左侧**：会话列表。每个会话显示 Session ID、Provider、Model、Turn 数、命中率。
-- **会话头下方**：预测校准条。对比本地预测与实际 usage；没有 usage 时显示“无法校准”。
-- **右上**：Turn 时间线。每个 Turn 显示编号、HIT / MISS / UNKNOWN、SIM 预测、预测命中 token（`P:`）、实际命中 token（`C:`）、diff 类型。
-- **右下**：Diff 面板。`Raw vs Prev` 展示当前请求与上一轮的原始字节 diff；`Prompt` 展示 prompt-visible diff（分类、最早分歧、变更字段）；如果优化器生成了优化后请求，会出现 `Optimized` Tab；`Optimizer` 展示实际优化或 what-if 预览（S1/S2，不发送上游）；`Causes` 按 wasted tokens 排成因。
+- **左侧栏**：品牌、搜索框、会话列表。每个会话显示短 ID、更新时间、provider / model、turn 数、cached / prompt token、任意命中率与一条命中率进度条。
+- **顶部 KPI**：会话命中率（任意 cached > 0 即 HIT）、cached / prompt token、wasted token、turn 数。
+- **中间 turn 列表**：最新在上。每轮显示编号、HIT / MISS / UNKNOWN、单轮成因、字节级 diff 类型、provider 报告的 cached / prompt token 与本地预测命中 token（`P`）。
+- **右侧详情**：`Raw vs Prev`、`Prompt`、`Optimizer`、`Causes`、`Calibration` 五个视图，按需出现。
 
-## 怎么读这些字段
+## 字段
 
 | 字段 | 含义 | 注意 |
 |---|---|---|
-| **HIT / MISS** | 上游 usage 里 `cached_tokens > 0` 或 `prompt_cache_hit_tokens > 0` 为 HIT，usage 存在但为 0 为 MISS | 没有 usage 时显示 UNKNOWN，不要当 MISS |
-| **SIM:HIT / SIM:MISS** | 本地缓存单元模型的预测 | 这是预测，不是事实；匹配的是已持久化的单元，不是任意 LCP |
-| **P:N** | 本地预测命中的 token 数；悬停可看命中的单元类型 | 与 `C:` 的差值是校准误差 |
-| **C:N** | 上游 usage 报告的实际命中 token 数 | 只有它计入账单和命中率 |
-| **hit / partial / provider / first / suffix…** | 单轮成因：完整命中、部分命中、首轮、provider 侧 miss、尾部变化等 | 悬停可看 prompt diff 与 provider 自述原因；`provider` 表示 prompt 没变却没命中 |
-| **Prediction 校准条** | 预测命中率 vs 实际命中率、MAE、覆盖率、bias、建议 block | 偏差大时提示“以 usage 为准”；hover 可看全部 hints |
-| **Causes Tab** | 按 `(成因, prompt diff)` 聚合的 turn 数与 wasted tokens | wasted 只统计有上一轮且有 usage 的 turn；首轮不计 |
-| **diff_type** | 字节级 diff 的分类 | 目前是证据层，不是最终原因；`http_only`（顶层 key 顺序 / 空白）不等于缓存 Miss |
-| **Prompt** | prompt-visible diff 的分类与最早分歧 | `append_only` 表示只追加；`http_only` 表示只有 HTTP 字节变化；`provider_side` 需要结合 actual usage 判断 |
-| **Hit Rate** | 会话内 HIT / (HIT + MISS) | 全是 UNKNOWN 时显示 `—`，不再是 0.0% |
-| **+N / -N / N lines** | diff 行数统计 | 行数多不代表 Miss 严重，最早分歧才重要 |
+| **HIT / MISS / UNKNOWN** | usage 存在且 cached > 0 为 HIT；usage 存在但为 0 为 MISS；没有 usage 为 UNKNOWN | UNKNOWN 不是 MISS |
+| **hit / partial / provider / first / suffix…** | 单轮成因：完整命中、部分命中、首轮、provider 侧 miss、尾部/中段变化等 | 悬停可看 prompt diff 与 provider 自述原因 |
+| **P:N** | 本地缓存单元模型预测命中的 token 数 | 预测值；悬停可看命中的单元类型 |
+| **C:N** | provider usage 报告的实际命中 token 数 | 只有它计入账单与命中率 |
+| **diff_type** | 原始 JSON 字节 diff 的分类 | 证据层；`http_only` 不是 miss 原因 |
+| **wasted** | prompt_token - cached_token | 首轮与无 usage 的轮次不计入成因排名 |
+| **MAE / bias** | 预测与实际命中 token 的绝对误差 / 带符号偏差 | 偏差大时以 usage 为准 |
 
-## 当前实现的已知限制
+## 五个视图
 
-- 会话归属只保证 **append-only** 对话正确；分叉 / 并行 / 中途改写仍可能拆会话。
-- 预测依赖响应 usage 落库：流式请求没有 `stream_options.include_usage` 时，该 turn 是 UNKNOWN，也不会产生新的缓存单元。
-- 单元长度在无 tokenizer 时是 anchored / approximate（`output_end` 用父请求 prompt + completion 锚定，`fixed_interval` 是近似切分）；与上游不完全一致是正常的。
-- `fixed_interval` 默认关闭；先看校准里的 `suggested_block`，再用 `UNIT_INTERVAL_TOKENS` 开启。
-- 没有自动刷新、搜索、分页、成本统计；会话列表最多 50 条。
-- 前端是原型组件，没有路由 / 查询缓存 / 测试。
+### Raw vs Prev
 
-## 接下来
+当前请求与上一轮原始 JSON 的字节 diff（逐行 unified diff）。用于定位转义、编码、空白、字段顺序等字节级证据；**不要**仅凭它判断缓存原因。
 
-真实算法（缓存前缀单元、请求前缀 DAG、prompt-visible diff、最早分歧、如实标注 predicted / actual）见 [../whitepaper.md](../whitepaper.md)。Dashboard 会在算法层和 API 契约稳定后重写；在此之前，不建议基于当前页面做自动化或对外演示。
+### Prompt
+
+![prompt-visible diff](images/03-prompt-diff.png)
+
+prompt-visible 分类与最早分歧：
+
+- `append_only`：只追加；上一轮 prompt 是前缀，理论上应命中上一单元；
+- `suffix_changed` / `mid_history_changed`：尾部 / 中段改写，最早分歧位置决定 miss 起点；
+- `system_changed` / `tools_*` / `model_changed`：前缀结构变化；
+- `http_only`：只有顶层 JSON 字节不同，不是缓存键；
+- `identical`：prompt 完全一致。
+
+对比对象优先 `turn N-1`（客户端实际看到的上一条），缺失时才回退到 DAG parent。
+
+### Optimizer
+
+![optimizer preview](images/04-optimizer-preview.png)
+
+- 如果该轮实际被优化过，先显示 raw vs optimized 的字节 diff；
+- 否则可以点 `S1 · reorder tools` 或 `S2 · keep baseline prefix` 做 what-if 预览：是否应用、原因、baseline turn 与年龄、改写后 prompt diff、字节 diff；
+- 预览**不会**向上游发送请求；S2 会改变模型看到的上下文，默认不要开启。
+
+### Causes
+
+按 `(成因, prompt diff)` 聚合的 turn 数与 wasted tokens，按浪费排序。首轮与无 usage 的轮次不计入浪费合计，部分命中只计未命中的尾部。
+
+### Calibration
+
+![calibration](images/05-calibration.png)
+
+- 实际命中率 / 预测命中率、平均绝对误差、覆盖率、bias、命中判定准确率；
+- 按缓存单元类型（request_end / output_end / common_prefix / fixed_interval）拆分；
+- block 对齐：实际命中 token 能被哪些 block size 整除，足够样本时给出 `suggested_block`，可据此设置 `UNIT_INTERVAL_TOKENS`；
+- hints：覆盖率不足、预测长期偏高/偏低等直白提示。
+
+## 已知限制
+
+- 会话归属依赖本地 radix tree（`TTL_SECONDS`，默认 24h）；暂停超过 TTL 的对话会被拆成新 session。
+- 预测依赖响应 usage 落库。流式 DeepSeek 请求没有 `stream_options.include_usage` 时，该轮是 UNKNOWN，也不会产生新单元。
+- 无 tokenizer 时单元长度是 anchored / approximate；与上游不完全一致是正常的。
+- 没有自动刷新、分页、成本价格表；会话列表一次最多 50 条。
+- 前端没有路由与单元测试；类型检查与构建通过（`npm run build`）。
+
+## 相关
+
+真实算法（缓存单元、请求 DAG、prompt diff、成因分类、S0–S2）见 [../whitepaper.md](../whitepaper.md)。

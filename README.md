@@ -12,7 +12,7 @@ Chiral-Recall 是一个 LLM API 反向代理，专门诊断 **prompt 前缀缓�
 
 - **兼容层**：已实现。`/v1/chat/completions` 诊断、全路径 passthrough、流式转发、DeepSeek / OpenAI / Anthropic usage 解析、append-only 会话归属、会话命中统计。
 - **算法层**：分阶段实现中。请求前缀 DAG 与 DeepSeek 缓存单元模型（request_end / common_prefix）已落地；prompt-visible diff 与安全优化器仍是设计。见 [docs/whitepaper.md](docs/whitepaper.md)。
-- **Dashboard**：仍是原型；前端重写尚未开始。
+- **Dashboard**：会话 / KPI / turn / prompt diff / 成因 / 校准 / 优化预览的完整界面（Vue 3）。
 - **优化器**：安全等级 S0–S2 已实现，默认 `off`。S1 只重排 tools；S2 保留 baseline 消息前缀并追加变化尾部，会改变语义，需显式开启。
 
 > 重要：本地预测是**预测**，不是事实。实际命中一律以响应 usage 为准；两者不一致时，Dashboard 应显示误差，而不是隐藏。
@@ -67,7 +67,7 @@ LLM 提供商通常只复用从 prompt 开头开始的连续 token 前缀：
 | 成因分类与排名 | ✅ turn 级 `cache_reason`（hit / partial / provider_side / prompt diff）+ `/api/sessions/{id}/causes` |
 | 上游身份传播 | ✅ OpenAI `prompt_cache_key`（缺省填充）、xAI `x-grok-conv-id`、Anthropic `diagnostics.previous_message_id`；DeepSeek 不注入 |
 | 安全优化器（S0–S2） | ✅ 已实现；默认 off，S2 会改变语义；baseline TTL 校验 + what-if 预览 |
-| Dashboard 重写 | ⏳ 未开始 |
+| Dashboard 重写 | ✅ 侧栏 + KPI + Turns / Prompt / Causes / Calibration / Optimizer |
 
 ---
 
@@ -127,7 +127,7 @@ client = Anthropic(base_url="http://localhost:9881")
 
 浏览器打开 `http://localhost:9881/dashboard`。
 
-当前 Dashboard 是原型：能看会话 / turn / diff，但尚未重写；点 turn 的崩溃问题已修（无 diff 时返回 JSON `null`）。
+界面按“会话 → 轮次 → 原因/证据 → 校准/优化”组织：左侧可搜索会话与命中率，右上 KPI，中间 turn 列表，右侧 `Raw vs Prev` / `Prompt` / `Optimizer` / `Causes` / `Calibration` 五个视图。详见 [Dashboard 指南](docs/guide/dashboard.md)。
 
 ---
 
@@ -138,7 +138,7 @@ client = Anthropic(base_url="http://localhost:9881")
 | `UPSTREAM_URL` | _(必需)_ | 上游 API 地址；可带 `/v1` 或自定义 base path |
 | `PORT` | `9881` | 代理监听端口 |
 | `DATA_DIR` | `/data` | SQLite + blob 存储目录 |
-| `TTL_SECONDS` | `300` | **本地 radix tree** 的 TTL；不是 DeepSeek 的缓存 TTL |
+| `TTL_SECONDS` | `86400` | **本地 radix tree** 的会话归属 TTL（24h）；不是 DeepSeek 的缓存 TTL。调小会让暂停较久的对话被拆成新 session |
 | `UNIT_TTL_SECONDS` | `21600` | 本地缓存单元模型的 TTL（DeepSeek best-effort，默认 6 小时） |
 | `UNIT_INTERVAL_TOKENS` | `0` | 启用 `fixed_interval` 单元的 token 步长；provider 未公开 block size，默认关闭，先看校准里的 `suggested_block` |
 | `UPSTREAM_PROVIDER` | （自动） | `auto` / `deepseek` / `openai` / `xai` / `anthropic`；决定上游身份传播方式，URL 是网关时显式指定 |
@@ -186,7 +186,7 @@ internal/
   storage/          # SQLite 元数据 + 文件 blob
   types/            # 内部请求 / turn / usage 类型
   usage/            # OpenAI / DeepSeek / Anthropic usage + SSE 解析
-frontend/           # Vue 3 + Vite Dashboard（原型）
+frontend/           # Vue 3 + Vite Dashboard
 docs/               # 设计、指南、CI
 ```
 
@@ -220,7 +220,7 @@ CI / 发版见 [docs/ci.md](docs/ci.md)。
 ## 文档
 
 - [设计与算法（白皮书）](docs/whitepaper.md) — 真实缓存模型、前缀 DAG、单元模型、diff、优化器安全边界
-- [Dashboard 指南](docs/guide/dashboard.md) — 当前原型的界面说明（将随前端重写更新）
+- [Dashboard 指南](docs/guide/dashboard.md) — 界面、字段与已知限制
 - [构建与发版](docs/ci.md)
 - [OpenAPI Spec](docs/swagger.yaml)
 

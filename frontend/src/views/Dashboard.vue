@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import type {
   Session,
   SessionDetail,
@@ -15,10 +15,16 @@ import DiffViewer from '../components/DiffViewer.vue';
 import PromptDiffViewer from '../components/PromptDiffViewer.vue';
 import CauseRanking from '../components/CauseRanking.vue';
 import OptimizerPreview from '../components/OptimizerPreview.vue';
+import CalibrationPanel from '../components/CalibrationPanel.vue';
+
+type TabId = 'raw' | 'prompt' | 'optimizer' | 'causes' | 'calibration';
 
 const sessions = ref<Session[]>([]);
+const sessionsError = ref('');
 const selectedSessionId = ref('');
 const sessionDetail = ref<SessionDetail | null>(null);
+const sessionError = ref('');
+const loadingSession = ref(false);
 const selectedTurnNumber = ref(0);
 const diff = ref<DiffResult | null>(null);
 const optimizedDiff = ref<DiffResult | null>(null);
@@ -26,209 +32,356 @@ const promptDiff = ref<PromptDiffResult | null>(null);
 const calibration = ref<Calibration | null>(null);
 const causeSummary = ref<CauseSummary | null>(null);
 const loadingDiff = ref(false);
-const activeTab = ref<'raw' | 'optimizer' | 'prompt' | 'causes'>('raw');
+const activeTab = ref<TabId>('calibration');
 
-async function onSessionSelect(id: string) {
-  selectedSessionId.value = id;
-  selectedTurnNumber.value = 0;
+let sessionToken = 0;
+let turnToken = 0;
+
+const session = computed(() => sessionDetail.value?.session ?? null);
+const turns = computed(() => sessionDetail.value?.turns ?? []);
+const selectedTurn = computed(
+  () => turns.value.find((turn) => turn.turn_number === selectedTurnNumber.value) ?? null,
+);
+
+const hitRate = computed(() => {
+  const value = session.value;
+  if (!value) return null;
+  const total = value.cache_hits + value.cache_misses;
+  return total > 0 ? value.cache_hits / total : null;
+});
+
+const cachedRatio = computed(() => {
+  const value = session.value;
+  if (!value || value.input_tokens <= 0) return null;
+  return value.cached_input_tokens / value.input_tokens;
+});
+
+const wastedTokens = computed(() => {
+  const value = session.value;
+  if (!value) return 0;
+  return Math.max(value.input_tokens - value.cached_input_tokens, 0);
+});
+
+onMounted(loadSessions);
+
+async function loadSessions() {
+  const { data, error } = await client.GET('/api/sessions');
+  if (error) {
+    sessionsError.value = 'Failed to load sessions. Is the proxy running?';
+    sessions.value = [];
+    return;
+  }
+  sessionsError.value = '';
+  const payload = data as Record<string, Session[]> | undefined;
+  sessions.value = payload?.sessions ?? [];
+}
+
+function resetTurnViews() {
   diff.value = null;
   optimizedDiff.value = null;
   promptDiff.value = null;
+}
+
+async function onSessionSelect(id: string) {
+  const token = ++sessionToken;
+  turnToken++;
+  selectedSessionId.value = id;
+  selectedTurnNumber.value = 0;
+  resetTurnViews();
   calibration.value = null;
   causeSummary.value = null;
-  activeTab.value = 'raw';
-  const { data, error } = await client.GET('/api/sessions/{id}', {
-    params: { path: { id } },
-  });
-  if (error) {
-    sessionDetail.value = null;
-  } else {
+  sessionError.value = '';
+  loadingSession.value = true;
+  try {
+    const { data, error } = await client.GET('/api/sessions/{id}', {
+      params: { path: { id } },
+    });
+    if (token !== sessionToken) return;
+    if (error) {
+      sessionDetail.value = null;
+      sessionError.value = 'Session could not be loaded.';
+      return;
+    }
     sessionDetail.value = data as SessionDetail;
+
+    const [calib, causes] = await Promise.all([fetchCalibration(id), fetchCauses(id)]);
+    if (token !== sessionToken) return;
+    calibration.value = calib;
+    causeSummary.value = causes;
+    activeTab.value =
+      causes && causes.wasted_tokens > 0
+        ? 'causes'
+        : calib && calib.observed_turns > 0
+          ? 'calibration'
+          : 'causes';
+  } catch (err) {
+    if (token !== sessionToken) return;
+    sessionDetail.value = null;
+    sessionError.value = err instanceof Error ? err.message : 'Session could not be loaded.';
+  } finally {
+    if (token === sessionToken) loadingSession.value = false;
   }
-  const [calib, causes] = await Promise.all([fetchCalibration(id), fetchCauses(id)]);
-  calibration.value = calib;
-  causeSummary.value = causes;
-}
-
-function formatPercent(value: number | undefined): string {
-  return `${Math.round((value ?? 0) * 100)}%`;
-}
-
-function formatTokens(value: number | undefined): string {
-  const tokens = value ?? 0;
-  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : `${Math.round(tokens)}`;
-}
-
-function formatBias(value: number | undefined): string {
-  const bias = Math.round(value ?? 0);
-  return bias > 0 ? `+${bias}` : `${bias}`;
 }
 
 async function onTurnSelect(turnNumber: number) {
+  const token = ++turnToken;
   selectedTurnNumber.value = turnNumber;
-  diff.value = null;
-  optimizedDiff.value = null;
-  promptDiff.value = null;
+  resetTurnViews();
   loadingDiff.value = true;
   const turnId = `${selectedSessionId.value}_${turnNumber}`;
-  const { data, error } = await client.GET('/api/turns/{id}/diff', {
-    params: { path: { id: turnId } },
-  });
-  if (error) {
-    diff.value = null;
-  } else {
-    diff.value = (data as DiffResult | undefined) ?? null;
+  try {
+    const [rawResponse, prompt, optimized] = await Promise.all([
+      client.GET('/api/turns/{id}/diff', { params: { path: { id: turnId } } }),
+      fetchPromptDiff(selectedSessionId.value, turnNumber),
+      fetchOptimizedDiff(selectedSessionId.value, turnNumber),
+    ]);
+    if (token !== turnToken) return;
+    diff.value = (rawResponse.data as DiffResult | undefined) ?? null;
+    promptDiff.value = prompt;
+    optimizedDiff.value = optimized;
+    if (prompt && !prompt.prompt_equal) {
+      activeTab.value = 'prompt';
+    } else if (optimized) {
+      activeTab.value = 'optimizer';
+    } else {
+      activeTab.value = 'raw';
+    }
+  } catch {
+    if (token === turnToken) {
+      diff.value = null;
+      promptDiff.value = null;
+      optimizedDiff.value = null;
+    }
+  } finally {
+    if (token === turnToken) loadingDiff.value = false;
   }
-  // Fetch prompt-visible and optimized diffs in parallel.
-  const [prompt, optimized] = await Promise.all([
-    fetchPromptDiff(selectedSessionId.value, turnNumber),
-    fetchOptimizedDiff(selectedSessionId.value, turnNumber),
-  ]);
-  promptDiff.value = prompt;
-  optimizedDiff.value = optimized;
-  if (promptDiff.value && !promptDiff.value.prompt_equal) {
-    activeTab.value = 'prompt';
-  } else if (optimizedDiff.value) {
-    activeTab.value = 'optimizer';
-  } else {
-    activeTab.value = 'raw';
-  }
-  loadingDiff.value = false;
 }
 
-onMounted(async () => {
-  const { data, error } = await client.GET('/api/sessions');
-  if (error) {
-    sessions.value = [];
-  } else {
-    const sessionsMap = data as Record<string, Session[]> | undefined;
-    sessions.value = sessionsMap?.sessions || [];
-  }
-});
+function percent(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—';
+  return `${Math.round(value * 100)}%`;
+}
+
+function formatTokens(value: number | null | undefined): string {
+  const n = value ?? 0;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return `${Math.round(n)}`;
+}
+
+function timeAgo(value: string): string {
+  const then = new Date(value).getTime();
+  if (Number.isNaN(then)) return '';
+  const seconds = Math.max(0, Math.floor((Date.now() - then) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return `${Math.floor(seconds / 86400)}d ago`;
+}
 </script>
 
 <template>
   <div class="dashboard">
-    <div class="left-panel">
-      <div class="panel-header">Sessions</div>
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="logo">CR</span>
+        <div>
+          <div class="brand-name">Chiral-Recall</div>
+          <div class="brand-sub">prefix cache diagnostics</div>
+        </div>
+      </div>
+
+      <div class="sidebar-label">
+        Sessions
+        <span class="count">{{ sessions.length }}</span>
+      </div>
+
       <SessionList
         :sessions="sessions"
         :selected-id="selectedSessionId"
         @select="onSessionSelect"
       />
-    </div>
-    <div class="right-panel">
-      <template v-if="sessionDetail">
-        <div class="panel-header">
-          {{ sessionDetail.session.id }}
-        </div>
-        <div
-          v-if="calibration"
-          class="calibration-bar"
-          :class="{ muted: calibration.observed_turns === 0 }"
-          :title="calibration.hints?.join('\n')"
-        >
-          <span class="cal-label">Prediction</span>
-          <template v-if="calibration.observed_turns > 0">
-            <span class="cal-metric">
-              hit <b>{{ formatPercent(calibration.predicted_hit_rate) }}</b>
-              vs actual <b>{{ formatPercent(calibration.actual_hit_rate) }}</b>
-            </span>
-            <span class="cal-metric">
-              MAE <b>{{ formatTokens(calibration.mean_abs_error_tokens) }}</b> tok
-            </span>
-            <span class="cal-metric">
-              coverage <b>{{ formatPercent(calibration.coverage) }}</b>
-            </span>
-            <span class="cal-metric">
-              bias <b>{{ formatBias(calibration.bias_tokens) }}</b> tok
-            </span>
-            <span v-if="calibration.suggested_block" class="cal-metric">
-              block <b>{{ calibration.suggested_block }}</b> tok
-            </span>
-            <span v-if="calibration.hints?.length" class="cal-hint">
-              {{ calibration.hints[0] }}
-            </span>
-          </template>
-          <span v-else class="cal-hint">
-            no provider usage yet — predictions cannot be calibrated
-          </span>
-        </div>
-        <div class="right-content">
-          <div class="turns-panel">
-            <div class="sub-header">Turns</div>
-            <TurnTimeline
-              :turns="sessionDetail.turns"
-              :selected-turn="selectedTurnNumber"
-              @select="onTurnSelect"
-            />
+
+      <div class="sidebar-foot">
+        <span class="dot"></span>
+        Predictions are local; provider usage is the truth.
+      </div>
+    </aside>
+
+    <main class="main">
+      <div v-if="sessionsError" class="banner error">{{ sessionsError }}</div>
+
+      <header v-if="session" class="session-header">
+        <div class="session-title">
+          <div class="session-id" :title="session.id">{{ session.id }}</div>
+          <div class="session-meta">
+            <span class="chip provider">{{ session.provider }}</span>
+            <span class="chip model">{{ session.model }}</span>
+            <span class="muted">updated {{ timeAgo(session.updated_at) }}</span>
           </div>
-          <div class="diff-panel">
-            <div class="diff-tabs">
-              <button
-                class="tab-btn"
-                :class="{ active: activeTab === 'raw' }"
-                @click="activeTab = 'raw'"
-              >Raw vs Prev</button>
-              <button
-                v-if="promptDiff"
-                class="tab-btn"
-                :class="{ active: activeTab === 'prompt' }"
-                @click="activeTab = 'prompt'"
-              >Prompt</button>
-              <button
-                v-if="selectedTurnNumber > 0"
-                class="tab-btn"
-                :class="{ active: activeTab === 'optimizer' }"
-                @click="activeTab = 'optimizer'"
-              >Optimizer</button>
-              <button
-                v-if="causeSummary"
-                class="tab-btn"
-                :class="{ active: activeTab === 'causes' }"
-                @click="activeTab = 'causes'"
-              >Causes</button>
+        </div>
+
+        <div class="kpis">
+          <div class="kpi">
+            <span class="kpi-label">Hit rate</span>
+            <span class="kpi-value accent">{{ percent(hitRate) }}</span>
+            <span class="kpi-sub">
+              {{ session.cache_hits }} hit · {{ session.cache_misses }} miss ·
+              {{ session.cache_unknown }} unknown
+            </span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Cached tokens</span>
+            <span class="kpi-value">{{ formatTokens(session.cached_input_tokens) }}</span>
+            <span class="kpi-sub">
+              of {{ formatTokens(session.input_tokens) }} prompt
+              <template v-if="cachedRatio !== null"> · {{ percent(cachedRatio) }}</template>
+            </span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Wasted</span>
+            <span class="kpi-value warn">{{ formatTokens(wastedTokens) }}</span>
+            <span class="kpi-sub">prompt tokens not served from cache</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Turns</span>
+            <span class="kpi-value">{{ session.turn_count }}</span>
+            <span class="kpi-sub">
+              {{ selectedTurn ? `viewing #${selectedTurn.turn_number}` : 'select a turn' }}
+            </span>
+          </div>
+        </div>
+      </header>
+
+      <div v-if="sessionError" class="banner error">{{ sessionError }}</div>
+
+      <section v-if="sessionDetail" class="workspace">
+        <aside class="turns-column">
+          <div class="column-head">
+            Turns
+            <span class="count">{{ turns.length }}</span>
+            <span class="hint">newest first</span>
+          </div>
+          <TurnTimeline
+            :turns="turns"
+            :selected-turn="selectedTurnNumber"
+            @select="onTurnSelect"
+          />
+        </aside>
+
+        <section class="detail-column">
+          <div class="detail-head">
+            <div class="detail-title">
+              <template v-if="activeTab === 'causes' || activeTab === 'calibration'">
+                <span>Session</span>
+                <span class="muted">
+                  {{ activeTab === 'causes' ? 'cause ranking' : 'prediction calibration' }}
+                </span>
+              </template>
+              <template v-else-if="selectedTurn">
+                Turn <span class="mono">#{{ selectedTurn.turn_number }}</span>
+                <span class="muted">{{ selectedTurn.diff_type || '—' }}</span>
+              </template>
+              <template v-else>
+                <span class="muted">Select a turn to inspect its prompt</span>
+              </template>
             </div>
-            <DiffViewer
-              v-if="activeTab === 'raw'"
-              :diff="diff"
-              :loading="loadingDiff"
-            />
-            <PromptDiffViewer
-              v-else-if="activeTab === 'prompt'"
-              :diff="promptDiff"
-              :loading="loadingDiff"
-            />
-            <div v-else-if="activeTab === 'optimizer'" class="optimizer-tab">
+            <div v-if="calibration && calibration.observed_turns > 0" class="mini">
+              predicted {{ percent(calibration.predicted_hit_rate) }} ·
+              actual {{ percent(calibration.actual_hit_rate) }} ·
+              MAE {{ formatTokens(calibration.mean_abs_error_tokens) }} tok
+            </div>
+          </div>
+
+          <nav class="tabs">
+            <button
+              v-if="selectedTurnNumber > 0"
+              class="tab"
+              :class="{ active: activeTab === 'raw' }"
+              @click="activeTab = 'raw'"
+            >Raw vs Prev</button>
+            <button
+              v-if="promptDiff"
+              class="tab"
+              :class="{ active: activeTab === 'prompt' }"
+              @click="activeTab = 'prompt'"
+            >Prompt</button>
+            <button
+              v-if="selectedTurnNumber > 0"
+              class="tab"
+              :class="{ active: activeTab === 'optimizer' }"
+              @click="activeTab = 'optimizer'"
+            >Optimizer</button>
+            <button
+              v-if="causeSummary"
+              class="tab"
+              :class="{ active: activeTab === 'causes' }"
+              @click="activeTab = 'causes'"
+            >Causes</button>
+            <button
+              v-if="calibration"
+              class="tab"
+              :class="{ active: activeTab === 'calibration' }"
+              @click="activeTab = 'calibration'"
+            >Calibration</button>
+          </nav>
+
+          <div class="tab-body">
+            <div v-if="activeTab === 'raw' && selectedTurnNumber > 0" class="panel fill">
+              <DiffViewer :diff="diff" :loading="loadingDiff" />
+            </div>
+
+            <div v-else-if="activeTab === 'prompt' && promptDiff" class="panel fill">
+              <PromptDiffViewer :diff="promptDiff" :loading="loadingDiff" />
+            </div>
+
+            <div v-else-if="activeTab === 'optimizer' && selectedTurnNumber > 0" class="panel scroll">
               <div v-if="optimizedDiff" class="applied-note">
                 This request was actually optimized. Raw vs optimized body:
               </div>
-              <DiffViewer
-                v-if="optimizedDiff"
-                :diff="optimizedDiff"
-                :loading="false"
-              />
+              <DiffViewer v-if="optimizedDiff" :diff="optimizedDiff" :loading="false" />
               <OptimizerPreview
                 :session-id="selectedSessionId"
                 :turn-number="selectedTurnNumber"
               />
             </div>
-            <CauseRanking
-              v-else-if="activeTab === 'causes'"
-              :summary="causeSummary"
-            />
-            <DiffViewer
-              v-else
-              :diff="null"
-              :loading="loadingDiff"
-            />
+
+            <div v-else-if="activeTab === 'causes' && causeSummary" class="panel scroll">
+              <CauseRanking :summary="causeSummary" />
+            </div>
+
+            <div v-else-if="activeTab === 'calibration'" class="panel scroll">
+              <CalibrationPanel :calibration="calibration" />
+            </div>
+
+            <div v-else class="panel empty-state">
+              <p>Select a turn to inspect its raw, prompt-visible, or optimizer diff.</p>
+            </div>
           </div>
+        </section>
+      </section>
+
+      <section v-else class="welcome">
+        <div class="welcome-card">
+          <div class="welcome-kicker">DeepSeek-style prefix caching</div>
+          <h1>Know why a cache hit or miss happened.</h1>
+          <p>
+            Chiral-Recall sits in front of an OpenAI-compatible or Anthropic endpoint and records
+            the prompt-visible facts behind every turn.
+          </p>
+          <ul>
+            <li><strong>Hit / miss / unknown</strong> — provider usage, never guessed.</li>
+            <li><strong>Why</strong> — earliest prompt divergence, provider-side misses, wasted tokens.</li>
+            <li><strong>Prediction calibration</strong> — what the local unit model expected vs what was cached.</li>
+            <li><strong>Optimizer preview</strong> — inspect S1/S2 rewrites before enabling them.</li>
+          </ul>
+          <p class="muted">
+            Pick a session on the left. Start by pointing a client at this proxy; diagnostics are
+            recorded as turns arrive.
+          </p>
         </div>
-      </template>
-      <div v-else class="no-session">
-        Select a session to view details
-      </div>
-    </div>
+      </section>
+    </main>
   </div>
 </template>
 
@@ -236,145 +389,398 @@ onMounted(async () => {
 .dashboard {
   display: flex;
   height: 100vh;
-  background: #0d1117;
-  color: #c9d1d9;
+  overflow: hidden;
+  background: var(--bg);
 }
 
-.left-panel {
-  width: 280px;
-  border-right: 1px solid #30363d;
+.sidebar {
+  width: 300px;
+  flex: 0 0 300px;
   display: flex;
   flex-direction: column;
+  min-height: 0;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
 }
 
-.right-panel {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-
-.panel-header {
-  padding: 12px 16px;
-  font-size: 14px;
-  font-weight: 600;
-  color: #c9d1d9;
-  border-bottom: 1px solid #30363d;
-  background: #161b22;
-}
-
-.calibration-bar {
+.brand {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 7px 16px;
-  font-size: 11px;
-  color: #8b949e;
-  background: #0f141b;
-  border-bottom: 1px solid #21262d;
-  white-space: nowrap;
-  overflow: hidden;
+  gap: 10px;
+  padding: 16px;
+  border-bottom: 1px solid var(--border);
 }
 
-.calibration-bar.muted {
-  opacity: 0.7;
-}
-
-.cal-label {
-  font-weight: 600;
-  color: #c9d1d9;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-}
-
-.cal-metric b {
-  color: #c9d1d9;
-  font-family: monospace;
-}
-
-.cal-hint {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: #d29922;
-  font-style: italic;
-}
-
-.right-content {
-  flex: 1;
-  display: flex;
-  overflow: hidden;
-}
-
-.turns-panel {
-  width: 300px;
-  border-right: 1px solid #30363d;
-  display: flex;
-  flex-direction: column;
-}
-
-.sub-header {
-  padding: 8px 12px;
+.logo {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--accent), var(--purple));
+  color: #06101c;
+  font-family: var(--mono);
   font-size: 12px;
-  font-weight: 600;
-  color: #8b949e;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  border-bottom: 1px solid #21262d;
+  font-weight: 700;
 }
 
-.diff-panel {
-  flex: 1;
+.brand-name {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}
+
+.brand-sub {
+  font-size: 10px;
+  color: var(--text-faint);
+  letter-spacing: 0.3px;
+}
+
+.sidebar-label {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.count {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-dim);
+}
+
+.sidebar-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  flex: 0 0 auto;
+}
+
+.main {
+  flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
-.optimizer-tab {
+.banner {
+  padding: 10px 18px;
+  font-size: 12px;
+}
+
+.banner.error {
+  background: var(--red-soft);
+  color: var(--red);
+  border-bottom: 1px solid var(--border);
+}
+
+.session-header {
+  padding: 16px 20px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.session-title {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.session-id {
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.session-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.chip.provider {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.chip.model {
+  background: var(--green-soft);
+  color: var(--green);
+  text-transform: none;
+}
+
+.muted {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.kpi {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.kpi-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-faint);
+}
+
+.kpi-value {
+  font-family: var(--mono);
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.kpi-value.accent {
+  color: var(--accent);
+}
+
+.kpi-value.warn {
+  color: var(--amber);
+}
+
+.kpi-sub {
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.workspace {
   flex: 1;
-  overflow: auto;
+  display: flex;
+  min-height: 0;
+}
+
+.turns-column {
+  width: 300px;
+  flex: 0 0 300px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.column-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-dim);
+}
+
+.column-head .hint {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+.detail-column {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
-.applied-note {
-  padding: 10px 16px;
-  font-size: 12px;
-  color: #8b949e;
-  border-bottom: 1px solid #21262d;
-}
-
-.diff-tabs {
+.detail-head {
   display: flex;
-  border-bottom: 1px solid #30363d;
-  background: #161b22;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border);
+  min-height: 44px;
 }
 
-.tab-btn {
-  padding: 8px 16px;
-  font-size: 12px;
+.detail-title {
+  font-size: 13px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+.mini {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 6px 12px 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+  overflow-x: auto;
+}
+
+.tab {
+  padding: 8px 10px;
+  font-size: 11px;
   font-weight: 600;
-  color: #8b949e;
+  letter-spacing: 0.2px;
+  color: var(--text-dim);
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
   cursor: pointer;
-  transition: color 0.15s, border-color 0.15s;
+  white-space: nowrap;
 }
 
-.tab-btn:hover {
-  color: #c9d1d9;
+.tab:hover {
+  color: var(--text);
 }
 
-.tab-btn.active {
-  color: #58a6ff;
-  border-bottom-color: #58a6ff;
+.tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
 }
 
-.no-session {
+.tab-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel {
+  flex: 1;
+  min-height: 0;
+}
+
+.panel.fill {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.panel.scroll {
+  overflow: auto;
+}
+
+.applied-note {
+  padding: 10px 16px;
+  font-size: 11px;
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--border);
+}
+
+.empty-state {
   display: flex;
   align-items: center;
   justify-content: center;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.welcome {
   flex: 1;
-  color: #8b949e;
-  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+}
+
+.welcome-card {
+  max-width: 620px;
+  padding: 30px 32px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-panel);
+}
+
+.welcome-kicker {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 10px;
+}
+
+.welcome-card h1 {
+  margin: 0 0 12px;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.2px;
+  line-height: 1.3;
+}
+
+.welcome-card p {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-dim);
+}
+
+.welcome-card ul {
+  margin: 0 0 16px;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.9;
+  color: var(--text-dim);
+}
+
+.welcome-card strong {
+  color: var(--text);
+  font-weight: 600;
 }
 </style>

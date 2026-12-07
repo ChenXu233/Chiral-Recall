@@ -369,9 +369,10 @@ func (d *Dashboard) handleOptimizedDiff(w http.ResponseWriter, r *http.Request) 
 	json.NewEncoder(w).Encode(result)
 }
 
-// handlePromptDiff returns the prompt-visible diff for a turn. It follows the
-// DAG parent when available so a branch is compared with the turn it actually
-// extends, not blindly with turnNumber-1.
+// handlePromptDiff returns the prompt-visible diff for a turn. It compares with
+// the immediately previous turn when that blob exists, because that is what the
+// client most likely saw last; only when the turn is missing (branch gaps) does
+// it fall back to the DAG parent.
 func (d *Dashboard) handlePromptDiff(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/turns/")
 	turnID := strings.TrimSuffix(path, "/prompt-diff")
@@ -394,24 +395,29 @@ func (d *Dashboard) handlePromptDiff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	prevTurn := turnNum - 1
-	requestID := "req_" + strings.TrimPrefix(sessionID, "sess_") + "_" + strconv.Itoa(turnNum)
-	if node, err := d.sqlite.GetNode(requestID); err == nil && node.ParentID != "" {
-		if parent, err := d.sqlite.GetNode(node.ParentID); err == nil {
-			prevTurn = parent.TurnNumber
+	prevRaw, loadErr := []byte(nil), error(nil)
+	if prevTurn > 0 {
+		prevRaw, loadErr = d.blobs.Load(sessionID, prevTurn, "raw")
+	}
+	if loadErr != nil {
+		// Branch gaps: fall back to the DAG parent so a turn on a new branch is
+		// still compared with the request it extends.
+		requestID := "req_" + strings.TrimPrefix(sessionID, "sess_") + "_" + strconv.Itoa(turnNum)
+		if node, err := d.sqlite.GetNode(requestID); err == nil && node.ParentID != "" {
+			if parent, err := d.sqlite.GetNode(node.ParentID); err == nil {
+				if raw, err := d.blobs.Load(sessionID, parent.TurnNumber, "raw"); err == nil {
+					prevTurn, prevRaw, loadErr = parent.TurnNumber, raw, nil
+				}
+			}
 		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	if prevTurn <= 0 || prevTurn == turnNum {
+	if prevTurn <= 0 || prevTurn == turnNum || loadErr != nil {
 		_, _ = w.Write([]byte("null"))
 		return
 	}
 
-	prevRaw, err := d.blobs.Load(sessionID, prevTurn, "raw")
-	if err != nil {
-		http.Error(w, "previous turn blob not found", http.StatusNotFound)
-		return
-	}
 	currRaw, err := d.blobs.Load(sessionID, turnNum, "raw")
 	if err != nil {
 		http.Error(w, "current turn blob not found", http.StatusNotFound)

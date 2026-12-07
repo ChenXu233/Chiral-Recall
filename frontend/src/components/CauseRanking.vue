@@ -27,7 +27,7 @@ function share(wasted: number, total: number): string {
         <b>{{ summary.miss_turns }}</b> miss and
         <b>{{ summary.partial_hit_turns }}</b> partial-hit turns
         <span class="muted">
-          ({{ summary.hit_turns }} hit, {{ summary.first_turn_turns }} first turn,
+          ({{ summary.hit_turns }} full hit, {{ summary.first_turn_turns }} first turn,
           {{ summary.no_usage_turns }} without usage)
         </span>
       </div>
