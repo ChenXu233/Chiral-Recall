@@ -1,0 +1,103 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/ChenXu233/Chiral-Recall/internal/reverse"
+	"github.com/ChenXu233/Chiral-Recall/internal/types"
+)
+
+// handleCacheRule answers "what does this session prove about the provider's
+// cache partition". Static rules stay visible next to the inferred numbers so
+// a documented minimum is never confused with an observed one.
+func (d *Dashboard) handleCacheRule(w http.ResponseWriter, r *http.Request) {
+	id, ok := trimSuffix(strings.TrimPrefix(r.URL.Path, "/api/sessions/"), "/cache-rule")
+	if !ok || id == "" {
+		http.NotFound(w, r)
+		return
+	}
+	session, err := d.sqlite.GetSession(id)
+	if err != nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	turns, err := d.sqlite.GetSessionTurns(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	inference, rule := sessionInference(d.sqlite, d.blobs, session, turns)
+	inference.Warnings = append(inference.Warnings, ttlFreshnessHint(inference, turns))
+
+	writeJSONBody(w, map[string]interface{}{
+		"session_id":   id,
+		"provider":     session.Provider,
+		"model":        session.Model,
+		"rule":         describeRule(rule),
+		"effective":    describeRule(rule.WithInferred(inference.BlockTokens, 0)),
+		"inferred":     inference,
+		"observations": len(turns),
+	})
+}
+
+// handleRepairPlan answers "how would I make this turn hit cache", as a ranked
+// plan with semantic risk and expected recovery. It never rewrites anything.
+func (d *Dashboard) handleRepairPlan(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/api/turns/")
+	turnID, ok := trimSuffix(path, "/repair-plan")
+	sessionID, turnNum, split := splitTurnID(turnID)
+	if !ok || !split {
+		http.Error(w, "invalid turn id", http.StatusBadRequest)
+		return
+	}
+	session, err := d.sqlite.GetSession(sessionID)
+	if err != nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	turns, err := d.sqlite.GetSessionTurns(sessionID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	plan, inference, err := turnRepairPlan(d.sqlite, d.blobs, session, turns, turnNum)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, errTurnNotFound) || errors.Is(err, errBlobNotFound) {
+			status = http.StatusNotFound
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	writeJSONBody(w, map[string]interface{}{
+		"turn_id":  turnID,
+		"plan":     plan,
+		"inferred": inference,
+	})
+}
+
+// ttlFreshnessHint warns that a TTL lower bound measured a while ago says
+// nothing about a unit sent now.
+func ttlFreshnessHint(inference reverse.Inference, turns []*types.Turn) string {
+	if inference.TTLLower <= 0 || len(turns) == 0 {
+		return ""
+	}
+	last := turns[len(turns)-1]
+	if last == nil || last.Timestamp.IsZero() {
+		return ""
+	}
+	age := time.Since(last.Timestamp)
+	if age > inference.TTLLower {
+		return "the TTL lower bound was measured before the last observation and may no longer hold"
+	}
+	return ""
+}
+
+func writeJSONBody(w http.ResponseWriter, payload interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(payload)
+}

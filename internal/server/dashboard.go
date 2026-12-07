@@ -65,8 +65,12 @@ func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
 		d.handleCauses(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/cost"):
 		d.handleCost(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/cache-rule"):
+		d.handleCacheRule(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/"):
 		d.handleSessionDetail(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/repair-plan"):
+		d.handleRepairPlan(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/optimizer-preview"):
 		d.handleOptimizerPreview(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/optimized-diff"):
