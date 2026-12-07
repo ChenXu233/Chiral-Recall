@@ -8,6 +8,8 @@ import type {
   Calibration,
   CauseSummary,
   CostResponse,
+  CacheRuleResponse,
+  RepairPlanResponse,
 } from '../types';
 import {
   client,
@@ -17,6 +19,8 @@ import {
   fetchOptimizedDiff,
   fetchPromptDiff,
   fetchSessions,
+  fetchCacheRule,
+  fetchRepairPlan,
 } from '../api/client';
 import SessionList from '../components/SessionList.vue';
 import TurnTimeline from '../components/TurnTimeline.vue';
@@ -26,8 +30,10 @@ import CauseRanking from '../components/CauseRanking.vue';
 import OptimizerPreview from '../components/OptimizerPreview.vue';
 import CalibrationPanel from '../components/CalibrationPanel.vue';
 import CostPanel from '../components/CostPanel.vue';
+import CacheRulePanel from '../components/CacheRulePanel.vue';
+import RepairPlanPanel from '../components/RepairPlanPanel.vue';
 
-type TabId = 'raw' | 'prompt' | 'optimizer' | 'causes' | 'calibration' | 'cost';
+type TabId = 'raw' | 'prompt' | 'optimizer' | 'causes' | 'calibration' | 'cost' | 'rule' | 'repair';
 
 const sessions = ref<Session[]>([]);
 const sessionsTotal = ref(0);
@@ -45,6 +51,8 @@ const promptDiff = ref<PromptDiffResult | null>(null);
 const calibration = ref<Calibration | null>(null);
 const causeSummary = ref<CauseSummary | null>(null);
 const cost = ref<CostResponse | null>(null);
+const cacheRule = ref<CacheRuleResponse | null>(null);
+const repairPlan = ref<RepairPlanResponse | null>(null);
 const loadingDiff = ref(false);
 const activeTab = ref<TabId>('calibration');
 
@@ -142,6 +150,7 @@ function resetTurnViews() {
   diff.value = null;
   optimizedDiff.value = null;
   promptDiff.value = null;
+  repairPlan.value = null;
 }
 
 async function onSessionSelect(id: string) {
@@ -151,6 +160,8 @@ async function onSessionSelect(id: string) {
   selectedTurnNumber.value = 0;
   resetTurnViews();
   calibration.value = null;
+  cacheRule.value = null;
+  repairPlan.value = null;
   causeSummary.value = null;
   cost.value = null;
   sessionError.value = '';
@@ -167,15 +178,17 @@ async function onSessionSelect(id: string) {
     }
     sessionDetail.value = data as SessionDetail;
 
-    const [calib, causes, spend] = await Promise.all([
+    const [calib, causes, spend, rule] = await Promise.all([
       fetchCalibration(id),
       fetchCauses(id),
       fetchCost(id),
+      fetchCacheRule(id),
     ]);
     if (token !== sessionToken) return;
     calibration.value = calib;
     causeSummary.value = causes;
     cost.value = spend;
+    cacheRule.value = rule;
     activeTab.value =
       causes && causes.wasted_tokens > 0
         ? 'causes'
@@ -198,16 +211,22 @@ async function onTurnSelect(turnNumber: number) {
   loadingDiff.value = true;
   const turnId = `${selectedSessionId.value}_${turnNumber}`;
   try {
-    const [rawResponse, prompt, optimized] = await Promise.all([
+    const [rawResponse, prompt, optimized, repair] = await Promise.all([
       client.GET('/api/turns/{id}/diff', { params: { path: { id: turnId } } }),
       fetchPromptDiff(selectedSessionId.value, turnNumber),
       fetchOptimizedDiff(selectedSessionId.value, turnNumber),
+      fetchRepairPlan(selectedSessionId.value, turnNumber),
     ]);
     if (token !== turnToken) return;
     diff.value = (rawResponse.data as DiffResult | undefined) ?? null;
     promptDiff.value = prompt;
     optimizedDiff.value = optimized;
-    if (prompt && !prompt.prompt_equal) {
+    repairPlan.value = repair;
+    // A turn with a repairable miss is the most actionable thing on screen, so
+    // it wins over the diff views; those stay one click away.
+    if (repair && repair.plan.recoverable_tokens > 0) {
+      activeTab.value = 'repair';
+    } else if (prompt && !prompt.prompt_equal) {
       activeTab.value = 'prompt';
     } else if (optimized) {
       activeTab.value = 'optimizer';
@@ -370,11 +389,15 @@ function timeAgo(value: string): string {
         <section class="detail-column">
           <div class="detail-head">
             <div class="detail-title">
-              <template v-if="activeTab === 'causes' || activeTab === 'calibration' || activeTab === 'cost'">
+              <template
+                v-if="activeTab === 'causes' || activeTab === 'calibration'
+                  || activeTab === 'cost' || activeTab === 'rule'"
+              >
                 <span>Session</span>
                 <span class="muted">
                   {{ activeTab === 'causes' ? 'cause ranking'
                     : activeTab === 'cost' ? 'approximate cost'
+                    : activeTab === 'rule' ? 'cache rule and inference'
                     : 'prediction calibration' }}
                 </span>
               </template>
@@ -425,6 +448,18 @@ function timeAgo(value: string): string {
               @click="activeTab = 'calibration'"
             >Calibration</button>
             <button
+              v-if="cacheRule"
+              class="tab"
+              :class="{ active: activeTab === 'rule' }"
+              @click="activeTab = 'rule'"
+            >Rule</button>
+            <button
+              v-if="selectedTurnNumber > 0"
+              class="tab"
+              :class="{ active: activeTab === 'repair' }"
+              @click="activeTab = 'repair'"
+            >Repair</button>
+            <button
               v-if="cost?.enabled"
               class="tab"
               :class="{ active: activeTab === 'cost' }"
@@ -458,6 +493,14 @@ function timeAgo(value: string): string {
 
             <div v-else-if="activeTab === 'calibration'" class="panel scroll">
               <CalibrationPanel :calibration="calibration" />
+            </div>
+
+            <div v-else-if="activeTab === 'rule'" class="panel scroll">
+              <CacheRulePanel :rule="cacheRule" />
+            </div>
+
+            <div v-else-if="activeTab === 'repair' && selectedTurnNumber > 0" class="panel scroll">
+              <RepairPlanPanel :plan="repairPlan" />
             </div>
 
             <div v-else-if="activeTab === 'cost' && cost" class="panel scroll">

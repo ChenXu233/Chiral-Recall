@@ -201,3 +201,85 @@ export interface PromptDiffResult {
   prompt_equal: boolean;
   raw_equal: boolean;
 }
+
+/** What a session's observed usage proves about the provider's cache. */
+export interface CacheRule {
+  provider: string;
+  family: string;
+  model: string;
+  min_cache_tokens: number;
+  min_source: string;
+  block_tokens: number;
+  block_source: string;
+  max_breakpoints: number;
+  explicit_markers: boolean;
+  ttl_seconds?: number;
+  notes: string[];
+}
+
+export interface CacheInference {
+  provider: string;
+  model: string;
+  family: string;
+  samples: number;
+  hit_samples: number;
+  block_upper_tokens?: number;
+  block_divisors?: number[];
+  block_source?: string;
+  min_cache_tokens_upper?: number;
+  min_cache_tokens_lower?: number;
+  ttl_lower_seconds?: number;
+  ttl_upper_seconds?: number;
+  ttl_reason?: string;
+  stable_prefix_bytes?: number;
+  boundary_tokens?: number;
+  tokens_per_byte?: number;
+  confidence: string;
+  evidence?: string[];
+  warnings?: string[];
+}
+
+export interface CacheRuleResponse {
+  session_id: string;
+  adapter?: string;
+  provider: string;
+  model: string;
+  rule: CacheRule;
+  effective: CacheRule;
+  inferred: CacheInference;
+  turns?: number;
+}
+
+export interface RepairAction {
+  kind: string;
+  summary: string;
+  detail?: string;
+  semantic_risk: string;
+  expected_recovered_tokens: number;
+  blocker?: string;
+  path?: string;
+  message_index?: number;
+  tool_index?: number;
+}
+
+export interface RepairPlan {
+  provider: string;
+  model: string;
+  family: string;
+  prompt_tokens: number;
+  cached_tokens: number;
+  wasted_tokens: number;
+  recoverable_tokens: number;
+  stable_prefix_bytes?: number;
+  stable_boundary_tokens?: number;
+  stable_message_index: number;
+  existing_breakpoints?: { path: string; message_index?: number; tool_index?: number }[];
+  actions: RepairAction[];
+  notes?: string[];
+}
+
+export interface RepairPlanResponse {
+  turn_id: string;
+  plan: RepairPlan;
+  inferred: CacheInference;
+}

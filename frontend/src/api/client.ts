@@ -9,6 +9,8 @@ import type {
   CauseSummary,
   OptimizerPreviewResult,
   CostResponse,
+  CacheRuleResponse,
+  RepairPlanResponse,
 } from '../types';
 
 export const client = createClient<paths>({
@@ -89,4 +91,20 @@ export async function fetchPromptDiff(sessionId: string, turnNumber: number): Pr
   const resp = await fetch(`/api/turns/${encodeURIComponent(turnId)}/prompt-diff`);
   if (!resp.ok) return null;
   return (await resp.json()) as PromptDiffResult | null;
+}
+
+export async function fetchCacheRule(sessionId: string): Promise<CacheRuleResponse | null> {
+  const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/cache-rule`);
+  if (!resp.ok) return null;
+  return (await resp.json()) as CacheRuleResponse;
+}
+
+export async function fetchRepairPlan(
+  sessionId: string,
+  turnNumber: number,
+): Promise<RepairPlanResponse | null> {
+  const turnId = `${sessionId}_${turnNumber}`;
+  const resp = await fetch(`/api/turns/${encodeURIComponent(turnId)}/repair-plan`);
+  if (!resp.ok) return null;
+  return (await resp.json()) as RepairPlanResponse;
 }
