@@ -41,6 +41,18 @@ type Unit struct {
 	Confidence Confidence `json:"confidence"`
 }
 
+// Rule gates a prediction with what the provider will actually cache. Zero
+// fields mean "no constraint": an unknown rule must not silently suppress a
+// predicted hit.
+type Rule struct {
+	// BlockTokens quantizes estimated (not measured) hits to the provider's
+	// block granularity.
+	BlockTokens int
+	// MinCacheTokens rejects hits shorter than the provider's minimum: it
+	// cannot have cached a prefix that short.
+	MinCacheTokens int
+}
+
 // Prediction is the local estimate for one request.
 type Prediction struct {
 	HitTokens  int        `json:"hit_tokens"`
@@ -102,6 +114,14 @@ func (m *Model) SetMaxIntervalUnits(n int) {
 
 // Predict returns the longest active unit that is a prefix of prompt.
 func (m *Model) Predict(provider, model string, prompt []byte, promptTokens int, now time.Time) Prediction {
+	return m.PredictWith(provider, model, prompt, promptTokens, Rule{}, now)
+}
+
+// PredictWith is Predict gated by the provider's cache rule. Measured units
+// (confidence exact) are trusted as reported; estimated units are quantized to
+// the block size, because an estimate cannot claim a granularity the provider
+// does not have.
+func (m *Model) PredictWith(provider, model string, prompt []byte, promptTokens int, rule Rule, now time.Time) Prediction {
 	if m == nil || m.store == nil || len(prompt) == 0 {
 		return Prediction{}
 	}
@@ -123,6 +143,17 @@ func (m *Model) Predict(provider, model string, prompt []byte, promptTokens int,
 			best.Kind = unit.Kind
 			best.Confidence = unit.Confidence
 		}
+	}
+	if best.HitTokens > 0 && rule.BlockTokens > 0 && best.Confidence != Exact {
+		best.HitTokens = best.HitTokens / rule.BlockTokens * rule.BlockTokens
+		if best.HitTokens == 0 {
+			return Prediction{}
+		}
+	}
+	// A prefix shorter than the provider's minimum is never cached, so a
+	// matching unit that short proves nothing.
+	if best.HitTokens > 0 && rule.MinCacheTokens > 0 && best.HitTokens < rule.MinCacheTokens {
+		return Prediction{}
 	}
 	if promptTokens > 0 {
 		if best.HitTokens > promptTokens {

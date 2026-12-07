@@ -192,3 +192,58 @@ func TestObserveWithoutUsageIsNoop(t *testing.T) {
 		t.Fatalf("expected no unit without prompt tokens, got %+v %v", unit, err)
 	}
 }
+
+// TestPredictWithMinimumLength checks that a unit shorter than the provider's
+// minimum never predicts a hit: the provider could not have cached it.
+func TestPredictWithMinimumLength(t *testing.T) {
+	store := &memoryStore{}
+	model := New(store, time.Hour)
+	now := time.Now()
+	prompt := []byte("abcdefghij")
+	if _, err := model.ObserveRequest("openai", "m", "s", prompt, 500, now); err != nil {
+		t.Fatal(err)
+	}
+	if hit := model.Predict("openai", "m", prompt, 600, now).HitTokens; hit != 500 {
+		t.Fatalf("without a rule the measured unit predicts 500, got %d", hit)
+	}
+	gated := model.PredictWith("openai", "m", prompt, 600, Rule{MinCacheTokens: 1024}, now)
+	if gated.HitTokens != 0 {
+		t.Fatalf("below the minimum the prediction must be zero, got %d", gated.HitTokens)
+	}
+}
+
+// TestPredictWithBlockQuantizesEstimates checks that an estimated hit is
+// rounded down to the block size while a measured one is left as reported.
+func TestPredictWithBlockQuantizesEstimates(t *testing.T) {
+	store := &memoryStore{}
+	model := New(store, time.Hour)
+	now := time.Now()
+	prompt := []byte("abcdefghijklmnopqrstuvwxyz")
+
+	// Exact unit: measured at 130 tokens, must survive quantization.
+	if _, err := model.ObserveRequest("openai", "m", "s", prompt[:10], 130, now); err != nil {
+		t.Fatal(err)
+	}
+	exact := model.PredictWith("openai", "m", prompt, 900, Rule{BlockTokens: 128}, now)
+	if exact.HitTokens != 130 {
+		t.Fatalf("a measured hit is reported as is, got %d", exact.HitTokens)
+	}
+
+	// Approximate unit: 200 estimated tokens must round down to 128.
+	model.SetInterval(100)
+	units, err := model.ObserveFixedIntervals("anthropic", "m", "s", prompt, 400, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(units) == 0 {
+		t.Fatal("expected fixed-interval units")
+	}
+	matched := units[len(units)-1]
+	approx := model.PredictWith("anthropic", "m", prompt, 900, Rule{BlockTokens: 128}, now)
+	if approx.HitTokens == 0 || approx.HitTokens%128 != 0 {
+		t.Fatalf("an estimated hit must land on a block boundary, got %d", approx.HitTokens)
+	}
+	if approx.HitTokens > matched.TokenLen && matched.TokenLen%128 != 0 {
+		t.Fatalf("quantization must not round up (%d > %d)", approx.HitTokens, matched.TokenLen)
+	}
+}
