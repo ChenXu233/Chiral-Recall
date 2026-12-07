@@ -168,6 +168,9 @@ client = Anthropic(base_url="http://localhost:9881")
 | `GET` | `/api/sessions/{id}` | 会话 + turns |
 | `GET` | `/api/sessions/{id}/calibration` | 预测 vs actual 校准：覆盖率、MAE、bias、分单元类型、block 对齐 |
 | `GET` | `/api/sessions/{id}/causes` | 成因排名：reason + prompt diff 维度、turn 数、wasted tokens |
+| `GET` | `/api/sessions/{id}/cost` | 按配置价格估算 actual / full / saved / wasted |
+| `GET` | `/api/events?session_id=` | SSE：每完成一轮推送 `{session_id, turn}`，15s 心跳；Dashboard `Live` 使用它 |
+| `GET` | `/swagger.json`（别名 `/openapi.json`） | 内置 OpenAPI 2.0 spec，与 `docs/swagger.json` 同源 |
 | `GET` | `/api/turns/{id}/diff` | turn 间字节 diff；无 diff 时返回 `null` |
 | `GET` | `/api/turns/{id}/prompt-diff` | prompt-visible diff + 最早分歧；无上一轮时返回 `null` |
 | `GET` | `/api/turns/{id}/optimized-diff` | raw vs optimized；未优化时返回 `null` |
@@ -229,7 +232,7 @@ CI / 发版见 [docs/ci.md](docs/ci.md)。
 - [设计与算法（白皮书）](docs/whitepaper.md) — 真实缓存模型、前缀 DAG、单元模型、diff、优化器安全边界
 - [Dashboard 指南](docs/guide/dashboard.md) — 界面、字段与已知限制
 - [构建与发版](docs/ci.md)
-- [OpenAPI Spec](docs/swagger.yaml)
+- [OpenAPI Spec](docs/swagger.yaml)（运行时由 `/swagger.json` 提供；`docs/swagger.json` 是唯一来源，`docs/docs.go` 只负责 embed）
 
 ---
 

@@ -10,7 +10,7 @@
 
 ![会话视图](images/02-dashboard-session.png)
 
-- **左侧栏**：品牌、搜索框、会话列表（支持 `Load more` 分页与 `Live` 5 秒刷新）。每个会话显示短 ID、更新时间、provider / model、turn 数、cached / prompt token、任意命中率与一条命中率进度条。
+- **左侧栏**：品牌、搜索框、会话列表（支持 `Load more` 分页与 `Live` SSE 推送）。每个会话显示短 ID、更新时间、provider / model、turn 数、cached / prompt token、任意命中率与一条命中率进度条。
 - **顶部 KPI**：会话命中率（任意 cached > 0 即 HIT）、cached / prompt token、wasted token、turn 数。
 - **中间 turn 列表**：最新在上。每轮显示编号、HIT / MISS / UNKNOWN、单轮成因、字节级 diff 类型、provider 报告的 cached / prompt token 与本地预测命中 token（`P`）。
 - **右侧详情**：`Raw vs Prev`、`Prompt`、`Optimizer`、`Causes`、`Calibration` 五个视图，按需出现。
@@ -81,7 +81,7 @@ prompt-visible 分类与最早分歧：
 - 会话归属依赖本地 radix tree（`TTL_SECONDS`，默认 24h）；暂停超过 TTL 的对话会被拆成新 session。客户端可以带 `X-Client-Session-Id` / `X-Conversation-Id` 等 alias 帮助 append-only 重挂载，但 alias 不保证正确，界面会标质量。
 - 预测依赖响应 usage 落库。流式 DeepSeek 请求没有 `stream_options.include_usage` 时，该轮是 UNKNOWN，也不会产生新单元。
 - 无 tokenizer 时单元长度是 anchored / approximate；与上游不完全一致是正常的。
-- 会话列表有分页与 5 秒 `Live` 刷新（只刷新列表，不推送轮次级实时流）；成本需要配置 `PRICE_*`。
+- `Live` 通过 `/api/events` SSE 推送新 turn：选中的会话会刷新轮次/校准/成因/成本，其他会话只刷新列表；SSE 断开时回退到 15 秒轮询。成本需要配置 `PRICE_*`。
 - 前端没有路由与单元测试；类型检查与构建通过（`npm run build`）。
 
 ## 相关

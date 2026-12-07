@@ -510,7 +510,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 - `GET /api/turns/{id}/optimizer-preview?mode=s1|s2`：优化 what-if 预览（已实现）；
 - `GET /api/units?session_id=`：单元时间线；
 - `GET /api/stats/overview`：聚合；
-- `GET /api/events`：SSE 实时 tail。
+- `GET /api/events?session_id=`：SSE 实时 tail（已实现，EventHub + 15s 心跳）。
 
 所有 `200` 的 diff 接口在“无 diff”时返回 JSON `null`，不返回 `{diff:null,message}` 这种混合 envelope；前端按 nullable 处理。
 
@@ -587,6 +587,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 | prompt-visible diff / 最早分歧 | 已实现 API（`/api/turns/{id}/prompt-diff`）+ Dashboard `Prompt` Tab |
 | 成因分类与排名 | 已实现：turn 级 `cache_reason` + provider diagnostics；`/api/sessions/{id}/causes` 聚合 wasted tokens |
 | 成本换算 | 已实现：部署方配置 `PRICE_*` 后，`/api/sessions/{id}/cost` 与 Dashboard `Cost` Tab 给出 approximate actual / saved / wasted |
+| 轮次级实时推送 | 已实现：EventHub + `GET /api/events` SSE；Dashboard `Live` 推送新 turn 并刷新会话/校准/成因/成本 |
 | 安全优化器（S0–S2） | 已实现；默认 off，S2 显式开启且会改变语义；baseline TTL 校验与 what-if 预览已实现 |
 | 三层身份（session / prefix / client） | 上游传播 + client alias 重挂载与质量标记（valid / unstable / conflict / fake）均已实现 |
 | Dashboard 重写 | 已重写：会话/KPI/轮次 + Raw / Prompt / Optimizer / Causes / Calibration 视图 |
@@ -595,7 +596,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 
 1. **兼容层**：OpenAI-compatible 路由 / 流式 / usage / passthrough / append-only / 统计。
 2. **算法层**：PromptView、请求 DAG、DeepSeek 四种缓存单元、校准聚合（已落地；`fixed_interval` 需显式开启）。
-3. **诊断层**：prompt_diff、最早分歧、cause ranking、成本换算已实现（API + Dashboard Causes/Cost Tabs）；会话列表已支持 Live 刷新，轮次级推送待补。
+3. **诊断层**：prompt_diff、最早分歧、cause ranking、成本换算、轮次级 SSE 推送均已实现（API + Dashboard Causes/Cost Tabs + Live）。
 4. **优化层**：S0–S2、baseline/unit TTL 校验、what-if 预览（API + Optimizer Tab）已实现；S3 明确不做。
 5. **UI**：已重写 Dashboard（原因 → 证据 → 成本）；后续补成本换算与实时刷新。
 

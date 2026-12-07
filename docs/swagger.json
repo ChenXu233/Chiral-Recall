@@ -9,6 +9,40 @@
   "host": "localhost:9881",
   "basePath": "/",
   "paths": {
+    "/api/events": {
+      "get": {
+        "description": "Stream new turn events as Server-Sent Events; an optional session_id filters the stream",
+        "produces": [
+          "text/event-stream"
+        ],
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Stream turn events",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Only stream this session",
+            "name": "session_id",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream: event turn, data {session_id, turn}",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "503": {
+            "description": "event stream not available",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "/api/sessions": {
       "get": {
         "description": "Get all sessions with cache statistics",

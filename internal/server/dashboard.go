@@ -25,6 +25,7 @@ type Dashboard struct {
 	optimizer *optimizer.Optimizer
 	unitTTL   time.Duration
 	pricing   cost.Pricing
+	events    *EventHub
 }
 
 // NewDashboard creates a new Dashboard wired to the given stores.
@@ -54,9 +55,16 @@ func (d *Dashboard) SetPricing(pricing cost.Pricing) {
 	d.pricing = pricing
 }
 
+// SetEventHub exposes turn events over SSE.
+func (d *Dashboard) SetEventHub(hub *EventHub) {
+	d.events = hub
+}
+
 // ServeAPI routes within /api/* to the appropriate handler.
 func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
 	switch {
+	case r.URL.Path == "/api/events":
+		d.handleEvents(w, r)
 	case r.URL.Path == "/api/sessions":
 		d.handleListSessions(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/calibration"):
