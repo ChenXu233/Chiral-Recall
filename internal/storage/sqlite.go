@@ -260,6 +260,13 @@ func (s *SQLiteStore) CreateSession(session *types.Session) error {
 	return err
 }
 
+// CountSessions returns the number of recorded sessions.
+func (s *SQLiteStore) CountSessions() (int, error) {
+	var count int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&count)
+	return count, err
+}
+
 // GetSession retrieves a session by ID.
 func (s *SQLiteStore) GetSession(id string) (*types.Session, error) {
 	row := s.db.QueryRow(

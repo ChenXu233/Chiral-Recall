@@ -15,11 +15,14 @@ export const client = createClient<paths>({
   baseUrl: '',
 });
 
-export async function fetchSessions(): Promise<Session[]> {
-  const { data, error } = await client.GET('/api/sessions');
-  if (error) throw new Error(`Failed to fetch sessions`);
-  const sessionsMap = data as Record<string, Session[]> | undefined;
-  return sessionsMap?.sessions || [];
+export async function fetchSessions(
+  limit = 50,
+  offset = 0,
+): Promise<{ sessions: Session[]; total: number }> {
+  const resp = await fetch(`/api/sessions?limit=${limit}&offset=${offset}`);
+  if (!resp.ok) throw new Error('Failed to fetch sessions');
+  const payload = (await resp.json()) as { sessions?: Session[]; total?: number } | null;
+  return { sessions: payload?.sessions ?? [], total: payload?.total ?? 0 };
 }
 
 export async function fetchSessionDetail(id: string): Promise<SessionDetail> {

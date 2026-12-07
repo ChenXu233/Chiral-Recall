@@ -5,10 +5,13 @@ import type { Session } from '../types';
 const props = defineProps<{
   sessions: Session[];
   selectedId: string;
+  hasMore?: boolean;
+  loading?: boolean;
 }>();
 
 const emit = defineEmits<{
   select: [sessionId: string];
+  loadMore: [];
 }>();
 
 const query = ref('');
@@ -97,9 +100,17 @@ function timeAgo(value: string): string {
       </button>
 
       <div v-if="filtered.length === 0" class="empty">
-        <p v-if="query">No session matches “{{ query }}”.</p>
+        <p v-if="loading">Loading sessions…</p>
+        <p v-else-if="query">No session matches “{{ query }}”.</p>
         <p v-else>No sessions recorded yet. Point a client at this proxy to start.</p>
       </div>
+
+      <button
+        v-if="hasMore && !query"
+        class="load-more"
+        :disabled="loading"
+        @click="emit('loadMore')"
+      >{{ loading ? 'Loading…' : 'Load more' }}</button>
     </div>
   </div>
 </template>
@@ -261,5 +272,28 @@ function timeAgo(value: string): string {
 
 .empty p {
   margin: 0;
+}
+
+.load-more {
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+  background: var(--bg-elevated);
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.load-more:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.load-more:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 </style>

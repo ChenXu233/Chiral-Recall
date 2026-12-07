@@ -88,13 +88,41 @@ func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
 // @Success 200 {object} map[string][]types.Session
 // @Router /api/sessions [get]
 func (d *Dashboard) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	sessions, err := d.sqlite.ListSessions(50, 0)
+	limit, offset := 50, 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 || parsed > 200 {
+			http.Error(w, "limit must be 1..200", http.StatusBadRequest)
+			return
+		}
+		limit = parsed
+	}
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			http.Error(w, "offset must be >= 0", http.StatusBadRequest)
+			return
+		}
+		offset = parsed
+	}
+
+	sessions, err := d.sqlite.ListSessions(limit, offset)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	total, err := d.sqlite.CountSessions()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{"sessions": sessions})
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"sessions": sessions,
+		"limit":    limit,
+		"offset":   offset,
+		"total":    total,
+	})
 }
 
 // handleSessionDetail godoc

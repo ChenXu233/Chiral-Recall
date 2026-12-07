@@ -500,7 +500,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 
 ### 8.3 API
 
-- `GET /api/sessions`：分页、筛选、排序；
+- `GET /api/sessions?limit=&offset=`：分页（已实现 limit/offset/total；筛选在 Dashboard 本地完成）；
 - `GET /api/sessions/{id}`：session + turns + unit 摘要；
 - `GET /api/turns/{id}`：usage、prompt_diff、byte_diff、cache units；
 - `GET /api/turns/{id}/diff?mode=prompt|bytes|optimized`；
@@ -595,7 +595,7 @@ provider_events(id, request_id, provider, kind, payload, created_at)
 
 1. **兼容层**：OpenAI-compatible 路由 / 流式 / usage / passthrough / append-only / 统计。
 2. **算法层**：PromptView、请求 DAG、DeepSeek 四种缓存单元、校准聚合（已落地；`fixed_interval` 需显式开启）。
-3. **诊断层**：prompt_diff、最早分歧、cause ranking、成本换算已实现（API + Dashboard Causes/Cost Tabs）；实时刷新待补。
+3. **诊断层**：prompt_diff、最早分歧、cause ranking、成本换算已实现（API + Dashboard Causes/Cost Tabs）；会话列表已支持 Live 刷新，轮次级推送待补。
 4. **优化层**：S0–S2、baseline/unit TTL 校验、what-if 预览（API + Optimizer Tab）已实现；S3 明确不做。
 5. **UI**：已重写 Dashboard（原因 → 证据 → 成本）；后续补成本换算与实时刷新。
 

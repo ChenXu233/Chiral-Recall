@@ -164,7 +164,7 @@ client = Anthropic(base_url="http://localhost:9881")
 |---|---|---|
 | `POST` | `/v1/chat/completions` | OpenAI-compatible 诊断入口；响应带 `X-Chiral-Session-Id` |
 | `POST` | `/v1/messages` | Anthropic 诊断入口 |
-| `GET` | `/api/sessions` | 会话列表（当前最多 50 条） |
+| `GET` | `/api/sessions?limit=50&offset=0` | 会话列表（limit 1..200，返回 total；Dashboard 支持加载更多与 Live 刷新） |
 | `GET` | `/api/sessions/{id}` | 会话 + turns |
 | `GET` | `/api/sessions/{id}/calibration` | 预测 vs actual 校准：覆盖率、MAE、bias、分单元类型、block 对齐 |
 | `GET` | `/api/sessions/{id}/causes` | 成因排名：reason + prompt diff 维度、turn 数、wasted tokens |

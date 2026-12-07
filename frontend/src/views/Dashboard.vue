@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import type {
   Session,
   SessionDetail,
@@ -9,7 +9,15 @@ import type {
   CauseSummary,
   CostResponse,
 } from '../types';
-import { client, fetchCalibration, fetchCauses, fetchCost, fetchOptimizedDiff, fetchPromptDiff } from '../api/client';
+import {
+  client,
+  fetchCalibration,
+  fetchCauses,
+  fetchCost,
+  fetchOptimizedDiff,
+  fetchPromptDiff,
+  fetchSessions,
+} from '../api/client';
 import SessionList from '../components/SessionList.vue';
 import TurnTimeline from '../components/TurnTimeline.vue';
 import DiffViewer from '../components/DiffViewer.vue';
@@ -22,7 +30,10 @@ import CostPanel from '../components/CostPanel.vue';
 type TabId = 'raw' | 'prompt' | 'optimizer' | 'causes' | 'calibration' | 'cost';
 
 const sessions = ref<Session[]>([]);
+const sessionsTotal = ref(0);
 const sessionsError = ref('');
+const loadingSessions = ref(false);
+const live = ref(false);
 const selectedSessionId = ref('');
 const sessionDetail = ref<SessionDetail | null>(null);
 const sessionError = ref('');
@@ -65,18 +76,66 @@ const wastedTokens = computed(() => {
   return Math.max(value.input_tokens - value.cached_input_tokens, 0);
 });
 
-onMounted(loadSessions);
+const hasMore = computed(() => sessions.value.length < sessionsTotal.value);
 
-async function loadSessions() {
-  const { data, error } = await client.GET('/api/sessions');
-  if (error) {
-    sessionsError.value = 'Failed to load sessions. Is the proxy running?';
-    sessions.value = [];
-    return;
+let liveTimer: ReturnType<typeof setInterval> | undefined;
+watch(live, (enabled) => {
+  if (liveTimer) {
+    clearInterval(liveTimer);
+    liveTimer = undefined;
   }
-  sessionsError.value = '';
-  const payload = data as Record<string, Session[]> | undefined;
-  sessions.value = payload?.sessions ?? [];
+  if (enabled) {
+    liveTimer = setInterval(() => {
+      void refreshSessions();
+    }, 5000);
+  }
+});
+onUnmounted(() => {
+  if (liveTimer) clearInterval(liveTimer);
+});
+
+onMounted(() => {
+  void loadSessions(true);
+});
+
+function mergeUnique(existing: Session[], incoming: Session[]): Session[] {
+  const seen = new Set(existing.map((item) => item.id));
+  return [...existing, ...incoming.filter((item) => !seen.has(item.id))];
+}
+
+async function loadSessions(reset = false) {
+  if (loadingSessions.value) return;
+  loadingSessions.value = true;
+  try {
+    const offset = reset ? 0 : sessions.value.length;
+    const data = await fetchSessions(50, offset);
+    sessions.value = reset ? data.sessions : mergeUnique(sessions.value, data.sessions);
+    sessionsTotal.value = data.total;
+    sessionsError.value = '';
+  } catch {
+    sessionsError.value = 'Failed to load sessions. Is the proxy running?';
+    if (reset) {
+      sessions.value = [];
+      sessionsTotal.value = 0;
+    }
+  } finally {
+    loadingSessions.value = false;
+  }
+}
+
+function loadMore() {
+  void loadSessions(false);
+}
+
+async function refreshSessions() {
+  try {
+    const data = await fetchSessions(Math.min(200, Math.max(50, sessions.value.length)), 0);
+    sessions.value = data.sessions;
+    sessionsTotal.value = data.total;
+    sessionsError.value = '';
+  } catch {
+    // Keep the current list on a transient refresh failure.
+  }
 }
 
 function resetTurnViews() {
@@ -214,13 +273,20 @@ function timeAgo(value: string): string {
 
       <div class="sidebar-label">
         Sessions
-        <span class="count">{{ sessions.length }}</span>
+        <span class="count">{{ sessions.length }}<template v-if="sessionsTotal > sessions.length"> / {{ sessionsTotal }}</template></span>
+        <label class="live" title="Refresh the session list every 5 seconds">
+          <input v-model="live" type="checkbox" />
+          Live
+        </label>
       </div>
 
       <SessionList
         :sessions="sessions"
         :selected-id="selectedSessionId"
+        :has-more="hasMore"
+        :loading="loadingSessions"
         @select="onSessionSelect"
+        @load-more="loadMore"
       />
 
       <div class="sidebar-foot">
@@ -491,6 +557,24 @@ function timeAgo(value: string): string {
   letter-spacing: 0.7px;
   text-transform: uppercase;
   color: var(--text-faint);
+}
+
+.live {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  text-transform: none;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.live input {
+  accent-color: var(--accent);
+  margin: 0;
 }
 
 .count {
