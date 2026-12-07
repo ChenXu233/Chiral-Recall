@@ -5,10 +5,14 @@
 # 镜像仓库（被动同步 + 编译）：    https://github.com/ChenXu233/Chiral-Recall
 #
 # 分支策略：
-#   master  push  -> 前端构建 + 后端测试，然后同步到 GitHub
-#   其他分支 push  -> 前端构建 + 后端测试（只校验，不同步）
-#   v* tag  push  -> 测试 + GoReleaser 打包 + CNB Release + 发行附件
-#                    + Docker 镜像推送 + 同步到 GitHub（含 tag）
+#   master  push  -> 前端构建 + 后端测试 + 交叉编译抽查，然后同步到 GitHub
+#   其他分支 push  -> 前端构建 + 后端测试 + 交叉编译抽查（只校验，不同步）
+#   v* tag  push  -> 测试 -> 7 个平台并行编译打包（矩阵）-> 汇总校验和
+#                    -> CNB Release + 发行附件 -> Docker 镜像 -> 同步 GitHub
+#
+# 矩阵怎么加平台：在「矩阵编译打包」的 jobs 下照抄一段，改 name/GOOS/GOARCH。
+# 打包逻辑在 scripts/package.sh，发行说明由 scripts/release-notes.sh 扫 dist/ 生成，
+# 所以加目标不用改这两处。
 #
 # 需要配置的密钥见 docs/ci.md；未配置 GITHUB_TOKEN 时，
 # 「同步到 GitHub」阶段会整段跳过，其余流水线照常运行。
@@ -40,6 +44,13 @@ master:
         - name: 后端编译
           image: golang:1.25-alpine
           script: CGO_ENABLED=0 go build -trimpath -o bin/chiral-recall ./cmd/proxy
+
+        # 交叉编译抽查：矩阵里任一平台编不过，发版时才发现就晚了
+        - name: 交叉编译抽查
+          image: golang:1.25-alpine
+          script:
+            - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/proxy
+            - CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/proxy
 
         - name: 同步到 GitHub
           if: '[ -n "$GITHUB_TOKEN" ]'
@@ -76,15 +87,21 @@ $:
           image: golang:1.25-alpine
           script: CGO_ENABLED=0 go build -trimpath -o bin/chiral-recall ./cmd/proxy
 
+  # ==========================================================
+  # 发版：推 v* tag 触发
+  # ==========================================================
   tag_push:
     - name: 发版
-      # GitHub 同步凭据（密钥仓库）
       imports: https://cnb.cool/ChenXu233/secrets/-/blob/main/github-sync.yml
       # Docker 相关操作需要 dind + docker cli
       services:
         - docker
       env:
         GOPROXY: https://goproxy.cn,direct
+        # 打包脚本读这三个变量注入二进制
+        VERSION: $CNB_BRANCH
+        COMMIT: $CNB_COMMIT
+        OUT_DIR: dist
       stages:
         - name: 前端构建
           image: node:20-alpine
@@ -92,45 +109,93 @@ $:
             - cd frontend
             - npm ci
             - npm run build
+            # 所有平台共用同一个构建时间戳，元信息一致
+            - date -u +%Y-%m-%dT%H:%M:%SZ > ../.build-date
 
         - name: 后端测试
           image: golang:1.25-alpine
           script: go test -count=1 ./...
 
-        # 只打包，不发布：GitHub Release 由镜像仓库自己编译，
-        # CNB 这边的发行版通过下面 git:release + attachments 创建。
-        - name: GoReleaser 打包
-          image: goreleaser/goreleaser:v2.20.5
-          script: |
-            # CNB 的 checkout 可能没有 tag 信息，显式告诉 goreleaser 当前版本
-            export GORELEASER_CURRENT_TAG="${CNB_BRANCH}"
-            goreleaser release --clean --skip=before --skip=publish
+        # --------------------------------------------------
+        # 版本矩阵：7 个平台并行，各自一个 job。
+        # 每个 job 独立容器、独立日志，互不拖累；
+        # 产物都写进共享的 /workspace/dist，供后面的 stage 汇总。
+        # --------------------------------------------------
+        - name: 矩阵编译打包
+          jobs:
+            linux-amd64:
+              name: linux/amd64
+              image: golang:1.25-alpine
+              env:
+                GOOS: linux
+                GOARCH: amd64
+              script: sh scripts/package.sh
+
+            linux-arm64:
+              name: linux/arm64
+              image: golang:1.25-alpine
+              env:
+                GOOS: linux
+                GOARCH: arm64
+              script: sh scripts/package.sh
+
+            linux-armv7:
+              name: linux/armv7
+              image: golang:1.25-alpine
+              env:
+                GOOS: linux
+                GOARCH: arm
+                GOARM: "7"
+              script: sh scripts/package.sh
+
+            darwin-amd64:
+              name: darwin/amd64
+              image: golang:1.25-alpine
+              env:
+                GOOS: darwin
+                GOARCH: amd64
+              script: sh scripts/package.sh
+
+            darwin-arm64:
+              name: darwin/arm64
+              image: golang:1.25-alpine
+              env:
+                GOOS: darwin
+                GOARCH: arm64
+              script: sh scripts/package.sh
+
+            windows-amd64:
+              name: windows/amd64
+              image: golang:1.25-alpine
+              env:
+                GOOS: windows
+                GOARCH: amd64
+              # Windows 走 zip，alpine 不带 zip
+              script:
+                - apk add --no-cache zip
+                - sh scripts/package.sh
+
+            windows-arm64:
+              name: windows/arm64
+              image: golang:1.25-alpine
+              env:
+                GOOS: windows
+                GOARCH: arm64
+              script:
+                - apk add --no-cache zip
+                - sh scripts/package.sh
+
+        # 校验和由单个 job 统一算，避免多 job 并发写同一个文件
+        - name: 生成校验和
+          image: alpine:3.20
+          script: sh scripts/checksums.sh
 
         - name: 生成发行说明
           image: alpine:3.20
-          script: |
-            cat > RELEASE_NOTES.md <<EOF
-            ## Chiral-Recall ${CNB_BRANCH}
-
-            - 镜像：`docker pull ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${CNB_BRANCH}`
-            - 提交：${CNB_COMMIT}
-            - 流水线：${CNB_EVENT_URL}
-
-            ### 安装包
-
-            | 平台 | 架构 | 文件 |
-            |------|------|------|
-            | Linux | amd64 | chiral-recall-linux-amd64.tar.gz |
-            | Linux | arm64 | chiral-recall-linux-arm64.tar.gz |
-            | macOS | Intel | chiral-recall-darwin-amd64.tar.gz |
-            | macOS | Apple Silicon | chiral-recall-darwin-arm64.tar.gz |
-            | Windows | amd64 | chiral-recall-windows-amd64.zip |
-
-            ```bash
-            export UPSTREAM_URL=https://api.anthropic.com
-            ./chiral-recall
-            ```
-            EOF
+          env:
+            TAG: $CNB_BRANCH
+            IMAGE: docker.cnb.cool/chenxu233/chiral-recall
+          script: sh scripts/release-notes.sh
 
         - name: 创建 CNB Release
           type: git:release
@@ -154,7 +219,7 @@ $:
               --platform linux/amd64,linux/arm64 \
               --build-arg VERSION="${CNB_BRANCH}" \
               --build-arg COMMIT="${CNB_COMMIT}" \
-              --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --build-arg BUILD_DATE="$(cat .build-date)" \
               -t "${IMAGE}:${CNB_BRANCH}" \
               -t "${IMAGE}:latest" \
               --push .
