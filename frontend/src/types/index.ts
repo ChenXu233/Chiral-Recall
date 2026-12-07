@@ -107,6 +107,40 @@ export interface Calibration {
   hints?: string[];
 }
 
+export interface CostBreakdown {
+  currency: string;
+  actual: number;
+  full: number;
+  saved: number;
+  wasted: number;
+  prompt_tokens: number;
+  cached_input_tokens: number;
+  cache_write_tokens: number;
+  uncached_input_tokens: number;
+  output_tokens: number;
+}
+
+export interface CostPricing {
+  currency: string;
+  input_per_m: number;
+  cached_input_per_m: number;
+  cache_write_per_m: number;
+  output_per_m: number;
+}
+
+export interface TurnCost {
+  turn_number: number;
+  cost: CostBreakdown;
+}
+
+export interface CostResponse {
+  session_id: string;
+  enabled: boolean;
+  pricing: CostPricing;
+  session: CostBreakdown;
+  turns: TurnCost[];
+}
+
 export interface OptimizerPreviewResult {
   turn_id: string;
   mode: string;

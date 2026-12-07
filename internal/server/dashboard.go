@@ -10,6 +10,7 @@ import (
 	"github.com/ChenXu233/Chiral-Recall/internal/adapter"
 	"github.com/ChenXu233/Chiral-Recall/internal/calib"
 	"github.com/ChenXu233/Chiral-Recall/internal/cause"
+	"github.com/ChenXu233/Chiral-Recall/internal/cost"
 	"github.com/ChenXu233/Chiral-Recall/internal/diff"
 	"github.com/ChenXu233/Chiral-Recall/internal/optimizer"
 	"github.com/ChenXu233/Chiral-Recall/internal/promptdiff"
@@ -23,6 +24,7 @@ type Dashboard struct {
 	blobs     *storage.BlobStore
 	optimizer *optimizer.Optimizer
 	unitTTL   time.Duration
+	pricing   cost.Pricing
 }
 
 // NewDashboard creates a new Dashboard wired to the given stores.
@@ -46,6 +48,12 @@ func (d *Dashboard) SetOptimizer(opt *optimizer.Optimizer, unitTTL time.Duration
 	}
 }
 
+// SetPricing configures approximate cost reporting. Zero rates keep the cost
+// feature disabled so the UI never invents a number.
+func (d *Dashboard) SetPricing(pricing cost.Pricing) {
+	d.pricing = pricing
+}
+
 // ServeAPI routes within /api/* to the appropriate handler.
 func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
 	switch {
@@ -55,6 +63,8 @@ func (d *Dashboard) ServeAPI(w http.ResponseWriter, r *http.Request) {
 		d.handleCalibration(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/causes"):
 		d.handleCauses(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/sessions/") && strings.HasSuffix(r.URL.Path, "/cost"):
+		d.handleCost(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions/"):
 		d.handleSessionDetail(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/turns/") && strings.HasSuffix(r.URL.Path, "/optimizer-preview"):
@@ -181,6 +191,57 @@ func (d *Dashboard) handleCauses(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"session_id": id,
 		"causes":     cause.Summarize(id, turns),
+	})
+}
+
+// handleCost godoc
+// @Summary Get approximate costs
+// @Description Price session and per-turn token usage with the configured rates
+// @Tags sessions
+// @Produce json
+// @Param id path string true "Session ID"
+// @Success 200 {object} map[string]interface{}
+// @Failure 404 {string} string "not found"
+// @Router /api/sessions/{id}/cost [get]
+func (d *Dashboard) handleCost(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/sessions/"), "/cost")
+	if id == "" {
+		http.NotFound(w, r)
+		return
+	}
+	session, err := d.sqlite.GetSession(id)
+	if err != nil {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	turns, err := d.sqlite.GetSessionTurns(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	type turnCost struct {
+		TurnNumber int            `json:"turn_number"`
+		Cost       cost.Breakdown `json:"cost"`
+	}
+	turnCosts := make([]turnCost, 0, len(turns))
+	for _, turn := range turns {
+		if turn.TokenUsage == nil {
+			continue
+		}
+		turnCosts = append(turnCosts, turnCost{
+			TurnNumber: turn.TurnNumber,
+			Cost:       cost.ForUsage(d.pricing, turn.TokenUsage),
+		})
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"session_id": id,
+		"enabled":    d.pricing.Enabled(),
+		"pricing":    d.pricing,
+		"session":    cost.Summarize(d.pricing, session),
+		"turns":      turnCosts,
 	})
 }
 

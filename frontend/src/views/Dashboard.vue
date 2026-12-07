@@ -7,8 +7,9 @@ import type {
   PromptDiffResult,
   Calibration,
   CauseSummary,
+  CostResponse,
 } from '../types';
-import { client, fetchCalibration, fetchCauses, fetchOptimizedDiff, fetchPromptDiff } from '../api/client';
+import { client, fetchCalibration, fetchCauses, fetchCost, fetchOptimizedDiff, fetchPromptDiff } from '../api/client';
 import SessionList from '../components/SessionList.vue';
 import TurnTimeline from '../components/TurnTimeline.vue';
 import DiffViewer from '../components/DiffViewer.vue';
@@ -16,8 +17,9 @@ import PromptDiffViewer from '../components/PromptDiffViewer.vue';
 import CauseRanking from '../components/CauseRanking.vue';
 import OptimizerPreview from '../components/OptimizerPreview.vue';
 import CalibrationPanel from '../components/CalibrationPanel.vue';
+import CostPanel from '../components/CostPanel.vue';
 
-type TabId = 'raw' | 'prompt' | 'optimizer' | 'causes' | 'calibration';
+type TabId = 'raw' | 'prompt' | 'optimizer' | 'causes' | 'calibration' | 'cost';
 
 const sessions = ref<Session[]>([]);
 const sessionsError = ref('');
@@ -31,6 +33,7 @@ const optimizedDiff = ref<DiffResult | null>(null);
 const promptDiff = ref<PromptDiffResult | null>(null);
 const calibration = ref<Calibration | null>(null);
 const causeSummary = ref<CauseSummary | null>(null);
+const cost = ref<CostResponse | null>(null);
 const loadingDiff = ref(false);
 const activeTab = ref<TabId>('calibration');
 
@@ -90,6 +93,7 @@ async function onSessionSelect(id: string) {
   resetTurnViews();
   calibration.value = null;
   causeSummary.value = null;
+  cost.value = null;
   sessionError.value = '';
   loadingSession.value = true;
   try {
@@ -104,10 +108,15 @@ async function onSessionSelect(id: string) {
     }
     sessionDetail.value = data as SessionDetail;
 
-    const [calib, causes] = await Promise.all([fetchCalibration(id), fetchCauses(id)]);
+    const [calib, causes, spend] = await Promise.all([
+      fetchCalibration(id),
+      fetchCauses(id),
+      fetchCost(id),
+    ]);
     if (token !== sessionToken) return;
     calibration.value = calib;
     causeSummary.value = causes;
+    cost.value = spend;
     activeTab.value =
       causes && causes.wasted_tokens > 0
         ? 'causes'
@@ -167,6 +176,18 @@ function formatTokens(value: number | null | undefined): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return `${Math.round(n)}`;
+}
+
+function formatMoney(value: number | undefined): string {
+  const currency = cost.value?.pricing.currency || 'USD';
+  const n = value ?? 0;
+  const digits = n === 0 ? 2 : n < 0.01 ? 6 : 4;
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency,
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(n);
 }
 
 function timeAgo(value: string): string {
@@ -256,6 +277,11 @@ function timeAgo(value: string): string {
               {{ selectedTurn ? `viewing #${selectedTurn.turn_number}` : 'select a turn' }}
             </span>
           </div>
+          <div v-if="cost?.enabled" class="kpi">
+            <span class="kpi-label">Cost saved</span>
+            <span class="kpi-value green">{{ formatMoney(cost.session.saved) }}</span>
+            <span class="kpi-sub">actual {{ formatMoney(cost.session.actual) }} vs uncached</span>
+          </div>
         </div>
       </header>
 
@@ -278,10 +304,12 @@ function timeAgo(value: string): string {
         <section class="detail-column">
           <div class="detail-head">
             <div class="detail-title">
-              <template v-if="activeTab === 'causes' || activeTab === 'calibration'">
+              <template v-if="activeTab === 'causes' || activeTab === 'calibration' || activeTab === 'cost'">
                 <span>Session</span>
                 <span class="muted">
-                  {{ activeTab === 'causes' ? 'cause ranking' : 'prediction calibration' }}
+                  {{ activeTab === 'causes' ? 'cause ranking'
+                    : activeTab === 'cost' ? 'approximate cost'
+                    : 'prediction calibration' }}
                 </span>
               </template>
               <template v-else-if="selectedTurn">
@@ -330,6 +358,12 @@ function timeAgo(value: string): string {
               :class="{ active: activeTab === 'calibration' }"
               @click="activeTab = 'calibration'"
             >Calibration</button>
+            <button
+              v-if="cost?.enabled"
+              class="tab"
+              :class="{ active: activeTab === 'cost' }"
+              @click="activeTab = 'cost'"
+            >Cost</button>
           </nav>
 
           <div class="tab-body">
@@ -358,6 +392,10 @@ function timeAgo(value: string): string {
 
             <div v-else-if="activeTab === 'calibration'" class="panel scroll">
               <CalibrationPanel :calibration="calibration" />
+            </div>
+
+            <div v-else-if="activeTab === 'cost' && cost" class="panel scroll">
+              <CostPanel :cost="cost" />
             </div>
 
             <div v-else class="panel empty-state">
@@ -612,6 +650,10 @@ function timeAgo(value: string): string {
 
 .kpi-value.warn {
   color: var(--amber);
+}
+
+.kpi-value.green {
+  color: var(--green);
 }
 
 .kpi-sub {

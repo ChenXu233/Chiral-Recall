@@ -8,6 +8,7 @@ import type {
   Calibration,
   CauseSummary,
   OptimizerPreviewResult,
+  CostResponse,
 } from '../types';
 
 export const client = createClient<paths>({
@@ -45,6 +46,12 @@ export async function fetchOptimizedDiff(sessionId: string, turnNumber: number):
   });
   if (error) return null;
   return (data as DiffResult | undefined) ?? null;
+}
+
+export async function fetchCost(sessionId: string): Promise<CostResponse | null> {
+  const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/cost`);
+  if (!resp.ok) return null;
+  return (await resp.json()) as CostResponse;
 }
 
 export async function fetchOptimizerPreview(

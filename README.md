@@ -67,6 +67,7 @@ LLM 提供商通常只复用从 prompt 开头开始的连续 token 前缀：
 | 成因分类与排名 | ✅ turn 级 `cache_reason`（hit / partial / provider_side / prompt diff）+ `/api/sessions/{id}/causes` |
 | 上游身份传播 | ✅ OpenAI `prompt_cache_key`（缺省填充）、xAI `x-grok-conv-id`、Anthropic `diagnostics.previous_message_id`；DeepSeek 不注入 |
 | 客户端会话 alias | ✅ 读取 `X-Chiral-Session-Id` / `X-Client-Session-Id` / `X-Conversation-Id`；append-only 重挂载 + valid/unstable/conflict/fake 质量，缓解 TTL 拆分 |
+| 成本估算 | ✅ `PRICE_*` 配置 + `/api/sessions/{id}/cost` + Dashboard `Cost` Tab（价格为部署方填写，不是官方价） |
 | 安全优化器（S0–S2） | ✅ 已实现；默认 off，S2 会改变语义；baseline TTL 校验 + what-if 预览 |
 | Dashboard 重写 | ✅ 侧栏 + KPI + Turns / Prompt / Causes / Calibration / Optimizer |
 
@@ -143,6 +144,11 @@ client = Anthropic(base_url="http://localhost:9881")
 | `UNIT_TTL_SECONDS` | `21600` | 本地缓存单元模型的 TTL（DeepSeek best-effort，默认 6 小时） |
 | `UNIT_INTERVAL_TOKENS` | `0` | 启用 `fixed_interval` 单元的 token 步长；provider 未公开 block size，默认关闭，先看校准里的 `suggested_block` |
 | `UPSTREAM_PROVIDER` | （自动） | `auto` / `deepseek` / `openai` / `xai` / `anthropic`；决定上游身份传播方式，URL 是网关时显式指定 |
+| `PRICE_INPUT_PER_M` | `0` | 每 1M 非缓存输入 token 的价格；为 0 时成本功能关闭 |
+| `PRICE_CACHED_INPUT_PER_M` | `0` | 每 1M 缓存命中输入 token 的价格 |
+| `PRICE_CACHE_WRITE_PER_M` | `0` | 每 1M cache write token 的价格；不填时按输入价计算 |
+| `PRICE_OUTPUT_PER_M` | `0` | 每 1M 输出 token 的价格 |
+| `PRICE_CURRENCY` | `USD` | 成本展示币种（仅展示，不做汇率换算） |
 | `OPTIMIZER_MODE` | `off` | `off` / `s0` / `s1` / `s2`；S2 会保留 baseline 前缀并追加尾部，改变语义 |
 | `ENABLE_OPTIMIZER` | `false` | 已废弃；true 映射到 `OPTIMIZER_MODE=s2` |
 

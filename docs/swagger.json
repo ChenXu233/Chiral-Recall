@@ -157,6 +157,69 @@
         }
       }
     },
+    "/api/sessions/{id}/cost": {
+      "get": {
+        "description": "Price session and per-turn token usage with the configured rates",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Get approximate costs",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "Session ID",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "pricing": {
+                  "$ref": "#/definitions/cost.Pricing"
+                },
+                "session": {
+                  "$ref": "#/definitions/cost.Breakdown"
+                },
+                "turns": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "turn_number": {
+                        "type": "integer"
+                      },
+                      "cost": {
+                        "$ref": "#/definitions/cost.Breakdown"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "/api/turns/{id}/diff": {
       "get": {
         "description": "Get diff between consecutive turns",
@@ -421,6 +484,61 @@
         },
         "cache_creation_input_tokens": {
           "type": "integer"
+        }
+      }
+    },
+    "cost.Breakdown": {
+      "type": "object",
+      "properties": {
+        "currency": {
+          "type": "string"
+        },
+        "actual": {
+          "type": "number"
+        },
+        "full": {
+          "type": "number"
+        },
+        "saved": {
+          "type": "number"
+        },
+        "wasted": {
+          "type": "number"
+        },
+        "prompt_tokens": {
+          "type": "integer"
+        },
+        "cached_input_tokens": {
+          "type": "integer"
+        },
+        "cache_write_tokens": {
+          "type": "integer"
+        },
+        "uncached_input_tokens": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        }
+      }
+    },
+    "cost.Pricing": {
+      "type": "object",
+      "properties": {
+        "currency": {
+          "type": "string"
+        },
+        "input_per_m": {
+          "type": "number"
+        },
+        "cached_input_per_m": {
+          "type": "number"
+        },
+        "cache_write_per_m": {
+          "type": "number"
+        },
+        "output_per_m": {
+          "type": "number"
         }
       }
     },

@@ -14,6 +14,7 @@ import (
 	"github.com/ChenXu233/Chiral-Recall/frontend"
 	"github.com/ChenXu233/Chiral-Recall/internal/attrib"
 	"github.com/ChenXu233/Chiral-Recall/internal/cache"
+	"github.com/ChenXu233/Chiral-Recall/internal/cost"
 	"github.com/ChenXu233/Chiral-Recall/internal/optimizer"
 	"github.com/ChenXu233/Chiral-Recall/internal/server"
 	"github.com/ChenXu233/Chiral-Recall/internal/storage"
@@ -77,6 +78,14 @@ func main() {
 	// Initialize dashboard.
 	dashboard := server.NewDashboard(sqliteStore, blobStore)
 	dashboard.SetOptimizer(opt, time.Duration(cfg.UnitTTLSeconds)*time.Second)
+	dashboard.SetPricing(cfg.Pricing)
+	if cfg.Pricing.Enabled() {
+		log.Printf("cost metrics enabled: %s input=%.4f cached=%.4f write=%.4f output=%.4f per 1M",
+			cfg.Pricing.Currency, cfg.Pricing.InputPerM, cfg.Pricing.CachedInputPerM,
+			cfg.Pricing.CacheWritePerM, cfg.Pricing.OutputPerM)
+	} else if cfg.Pricing.InputPerM > 0 || cfg.Pricing.CachedInputPerM > 0 || cfg.Pricing.OutputPerM > 0 {
+		log.Printf("cost metrics disabled: set PRICE_INPUT_PER_M, PRICE_CACHED_INPUT_PER_M and PRICE_OUTPUT_PER_M together")
+	}
 
 	// Create embedded dashboard file system for production.
 	dashSub, err := fs.Sub(frontend.DistFS, "dist")
@@ -135,6 +144,7 @@ type Config struct {
 	// UnitIntervalTokens enables fixed-interval cache units. DeepSeek does not
 	// publish its block size, so this stays off until calibration suggests one.
 	UnitIntervalTokens int
+	Pricing            cost.Pricing
 	OptimizerMode      optimizer.Mode
 }
 
@@ -147,7 +157,14 @@ func loadConfig() Config {
 		TTLSeconds:         getEnvInt("TTL_SECONDS", 86400),
 		UnitTTLSeconds:     getEnvInt("UNIT_TTL_SECONDS", 21600),
 		UnitIntervalTokens: getEnvInt("UNIT_INTERVAL_TOKENS", 0),
-		OptimizerMode:      optimizerModeFromEnv(),
+		Pricing: cost.Pricing{
+			Currency:        getEnv("PRICE_CURRENCY", "USD"),
+			InputPerM:       getEnvFloat("PRICE_INPUT_PER_M", 0),
+			CachedInputPerM: getEnvFloat("PRICE_CACHED_INPUT_PER_M", 0),
+			CacheWritePerM:  getEnvFloat("PRICE_CACHE_WRITE_PER_M", 0),
+			OutputPerM:      getEnvFloat("PRICE_OUTPUT_PER_M", 0),
+		},
+		OptimizerMode: optimizerModeFromEnv(),
 	}
 }
 
@@ -174,6 +191,15 @@ func getEnv(key, fallback string) string {
 func getEnvInt(key string, fallback int) int {
 	if v := os.Getenv(key); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+func getEnvFloat(key string, fallback float64) float64 {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.ParseFloat(v, 64); err == nil {
 			return n
 		}
 	}

@@ -27,6 +27,7 @@
 | **wasted** | prompt_token - cached_token | 首轮与无 usage 的轮次不计入成因排名 |
 | **client id: valid / unstable / conflict / fake** | 客户端 alias 的质量：稳定、中途换 ID、ID 被别的会话占用、ID 被大量复用 | alias 只用于 append-only 重挂载；不参与命中判定 |
 | **MAE / bias** | 预测与实际命中 token 的绝对误差 / 带符号偏差 | 偏差大时以 usage 为准 |
+| **Cost saved / wasted** | 按 `PRICE_*` 配置估算的金额 | 估算不是发票；价格未配置时不显示金额 |
 
 ## 五个视图
 
@@ -59,6 +60,12 @@ prompt-visible 分类与最早分歧：
 ### Causes
 
 按 `(成因, prompt diff)` 聚合的 turn 数与 wasted tokens，按浪费排序。首轮与无 usage 的轮次不计入浪费合计，部分命中只计未命中的尾部。
+
+### Cost
+
+![cost](images/06-cost.png)
+
+按配置的每 1M token 价格展示：缓存省下的钱、实际花费、相对“全部命中”的浪费、按轮次明细和费率表。价格由部署方填写；未配置时明确显示“关闭”，不会编造数字。
 
 ### Calibration
 
