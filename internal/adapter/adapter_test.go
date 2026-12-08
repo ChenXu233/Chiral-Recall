@@ -713,3 +713,55 @@ func TestEncodeKeepsAnthropicToolBytes(t *testing.T) {
 		t.Fatalf("tool description not preserved: %s", encoded)
 	}
 }
+
+// A pretty-printed body must stay pretty-printed; compacting it rewrites every
+// byte and throws away the cache prefix the reorder was meant to recover.
+func TestEncodeKeepsLayout(t *testing.T) {
+	raw := `{
+  "model": "m",
+  "messages": [
+    {
+      "role": "user",
+      "content": "hi"
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "grep",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    }
+  ]
+}`
+	req, err := Decode("openai", []byte(raw))
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+	encoded, err := Encode(req)
+	if err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+	if string(encoded) != raw {
+		t.Fatalf("layout not preserved:\nwant %s\ngot  %s", raw, encoded)
+	}
+}
+
+// A compact body must stay compact — no gratuitous pretty-printing.
+func TestEncodeKeepsCompactLayout(t *testing.T) {
+	raw := `{"model":"m","messages":[{"role":"user","content":"hi"}]}`
+	req, err := Decode("openai", []byte(raw))
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+	encoded, err := Encode(req)
+	if err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+	if string(encoded) != raw {
+		t.Fatalf("compact layout not preserved: %s", encoded)
+	}
+}

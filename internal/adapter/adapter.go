@@ -167,6 +167,41 @@ func toolUnchanged(t types.Tool, container map[string]json.RawMessage, schemaFie
 	return jsonEqual(container[schemaField], t.Schema)
 }
 
+// reindent restores the whitespace layout of the original body. encode builds
+// compact JSON, so a client that pretty-prints its request would get a body
+// where every byte changed — which costs the cache prefix the optimizer is
+// trying to save, and makes the byte diff unreadable.
+func reindent(encoded, original []byte) []byte {
+	unit := indentUnit(original)
+	if unit == "" {
+		return encoded
+	}
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, encoded, "", unit); err != nil {
+		return encoded
+	}
+	return buf.Bytes()
+}
+
+// indentUnit returns the indentation used by a pretty-printed JSON body, or ""
+// when the body is written on a single line.
+func indentUnit(original []byte) string {
+	for i := 0; i < len(original); i++ {
+		if original[i] != '\n' {
+			continue
+		}
+		j := i + 1
+		for j < len(original) && (original[j] == ' ' || original[j] == '\t') {
+			j++
+		}
+		if j == i+1 || j >= len(original) || original[j] == '\n' {
+			continue
+		}
+		return string(original[i+1 : j])
+	}
+	return ""
+}
+
 // joinSystemParts joins multiple system message content parts with newlines.
 func joinSystemParts(parts []string) string {
 	return strings.Join(parts, "\n")

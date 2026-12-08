@@ -193,7 +193,7 @@ func encodeOpenai(req *types.Request) ([]byte, error) {
 	}
 
 	buf.WriteByte('}')
-	return buf.Bytes(), nil
+	return reindent(buf.Bytes(), req.Raw), nil
 }
 
 func encodeOpenaiMessages(req *types.Request) []interface{} {

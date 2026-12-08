@@ -190,7 +190,7 @@ func encodeAnthropic(req *types.Request) ([]byte, error) {
 	}
 
 	buf.WriteByte('}')
-	return buf.Bytes(), nil
+	return reindent(buf.Bytes(), req.Raw), nil
 }
 
 // encodeAnthropicTools writes the tools array, reusing the bytes each tool
