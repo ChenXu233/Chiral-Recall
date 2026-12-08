@@ -59,7 +59,7 @@ async function preview(next: 's1' | 's2'): Promise<void> {
         S1 · 重排工具
       </button>
       <button class="cr-btn" :disabled="loading" @click="preview('s2')">
-        S2 · 保 baseline 前缀
+        S2 · 保留 baseline 前缀
       </button>
       <span v-if="loading" class="controls__state">试算中…</span>
     </div>
