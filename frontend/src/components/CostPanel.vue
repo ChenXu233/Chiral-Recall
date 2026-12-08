@@ -78,9 +78,7 @@ defineProps<{
         </table>
       </section>
 
-      <p class="cr-note">
-        按配置单价估算。未配 <code>PRICE_CACHE_WRITE_PER_M</code> 时缓存写入按输入价计。
-      </p>
+      <p class="cr-note">未配 <code>PRICE_CACHE_WRITE_PER_M</code> 时，缓存写入按输入价计。</p>
     </template>
 
     <div v-else class="cr-empty">

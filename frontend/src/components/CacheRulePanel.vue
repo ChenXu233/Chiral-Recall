@@ -124,7 +124,7 @@ const ttlLabel = computed(() => {
         </ul>
       </section>
 
-      <p class="cr-note">「本部署实测」来自本机 usage，「官方文档」来自 provider 规则；冲突时以实测为准。</p>
+      <p class="cr-note">实测与文档冲突时以实测为准。</p>
     </template>
 
     <div v-else class="cr-empty">

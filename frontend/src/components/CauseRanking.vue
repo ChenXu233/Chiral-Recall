@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { CauseSummary } from '../types';
 import { causeTerm, promptKindTerm } from '../lib/labels';
-import { formatInt, formatPercent, formatTokens } from '../lib/format';
+import { formatInt, formatPercent } from '../lib/format';
 
 defineProps<{
   summary: CauseSummary | null;
@@ -64,11 +64,6 @@ function share(wasted: number, total: number): number | null {
           </tr>
         </tbody>
       </table>
-
-      <p class="cr-note">
-        浪费 = provider 未从缓存提供的 prompt token，合计 {{ formatTokens(summary.wasted_tokens) }} tok；
-        首轮与无 usage 轮次不计入，部分命中只计未命中的尾段。
-      </p>
     </template>
 
     <div v-else class="cr-empty">
