@@ -3,10 +3,10 @@ import { useTheme, type ThemeChoice } from '../composables/useTheme';
 
 const { choice, setTheme } = useTheme();
 
-const options: { value: ThemeChoice; label: string; title: string }[] = [
-  { value: 'system', label: '跟随系统', title: '跟随系统' },
-  { value: 'light', label: '亮色', title: '亮色' },
-  { value: 'dark', label: '暗色', title: '暗色' },
+const options: { value: ThemeChoice; label: string }[] = [
+  { value: 'system', label: '跟随系统' },
+  { value: 'light', label: '亮色' },
+  { value: 'dark', label: '暗色' },
 ];
 </script>
 
@@ -17,7 +17,6 @@ const options: { value: ThemeChoice; label: string; title: string }[] = [
       :key="option.value"
       class="theme-option"
       :class="{ 'is-active': choice === option.value }"
-      :title="option.title"
       :aria-pressed="choice === option.value"
       @click="setTheme(option.value)"
     >
