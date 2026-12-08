@@ -13,7 +13,7 @@ const emit = defineEmits<{
   select: [turnNumber: number];
 }>();
 
-/** 最新在上：排查时最近一轮才是要看的。 */
+/** 最新在上。 */
 const ordered = computed(() => [...props.turns].sort((a, b) => b.turn_number - a.turn_number));
 
 function cachedRatio(turn: Turn): number {
@@ -33,11 +33,11 @@ function tooltip(turn: Turn): string {
   ];
   if (turn.prompt_diff_kind) lines.push(`prompt diff：${promptKindTerm(turn.prompt_diff_kind).hint}`);
   if (turn.provider_cache_miss_reason) lines.push(`provider 自述：${turn.provider_cache_miss_reason}`);
-  if (turn.predicted_unit_kind) lines.push(`本地预测单元：${unitKindLabel(turn.predicted_unit_kind)}`);
+  if (turn.predicted_unit_kind) lines.push(`预测单元：${unitKindLabel(turn.predicted_unit_kind)}`);
   return lines.join('\n');
 }
 
-/** 成因中文与结果中文撞车时不重复一遍，英文标识已经够看了。 */
+/** 成因与结论同词时不重复。 */
 function showCauseHint(turn: Turn): boolean {
   const cause = causeTerm(turn.cache_reason).short;
   return cause !== '—' && cause !== hitVerdict(turn).short;
@@ -78,7 +78,7 @@ function toneClass(tone: string): string {
         </span>
       </div>
 
-      <!-- 「实际」是事实，「预测」是本地估算：两者分开放，不混成一行让人误以为同源 -->
+      <!-- 实际来自 usage，预测来自本地模型：分开摆，不并成一行 -->
       <div class="turn__tokens">
         <span class="turn__actual">
           实际 <b class="cr-num">{{ formatTokens(turn.token_usage?.cached_input_tokens) }}</b>
@@ -88,7 +88,7 @@ function toneClass(tone: string): string {
         <span
           v-if="turn.predicted_hit_tokens"
           class="turn__pred cr-num"
-          title="本地缓存单元模型预测的命中 token；实际以 usage 为准"
+          title="本地模型预测，以 usage 为准"
         >预测 {{ formatTokens(turn.predicted_hit_tokens) }}</span>
       </div>
 
@@ -98,7 +98,7 @@ function toneClass(tone: string): string {
     </button>
 
     <div v-if="turns.length === 0" class="cr-empty">
-      <p>这个会话还没有记录到轮次。</p>
+      <p>还没有轮次。</p>
     </div>
   </div>
 </template>

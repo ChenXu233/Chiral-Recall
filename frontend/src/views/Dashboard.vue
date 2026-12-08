@@ -57,86 +57,83 @@ interface TabDef {
   id: TabId;
   label: string;
   hint: string;
-  /** 数据没到时置灰而不是消失：标签位置固定，用户才会形成肌肉记忆。 */
+  /** 数据未到时置灰，位置不动。 */
   ready: boolean;
-  /** 置灰时告诉用户差什么 */
+  /** 置灰原因 */
   blocker?: string;
 }
 
-/**
- * 标签按「要回答的问题」排列，不按后端接口排列。
- * 第一个永远是这个会话现在什么状况，后面是往下追证据的路径。
- */
+/** 标签按问题顺序排列，不按接口排。 */
 const tabs = computed<TabDef[]>(() => {
   const hasTurn = selectedTurnNumber.value > 0;
-  const needTurn = hasTurn ? undefined : '先在上面选一轮';
+  const needTurn = hasTurn ? undefined : '未选中轮次';
   return [
     {
       id: 'overview',
       label: '概览',
-      hint: '这个会话现在什么情况、损失在哪里、下一步看哪一轮',
+      hint: '会话状态、浪费分布、下一步去向',
       ready: true,
     },
     {
       id: 'causes',
       label: '成因',
-      hint: '按浪费 token 排名的未命中原因，以及每类各占多少',
+      hint: '按浪费 token 排序的成因',
       ready: !!causeSummary.value,
-      blocker: '这个会话还没有可用于排名的轮次',
+      blocker: '无可排名的轮次',
     },
     {
       id: 'repair',
       label: '怎么修',
-      hint: '这一轮能做什么、能回收多少，以及哪些动作做不成',
+      hint: '本轮可执行的修复与回收量',
       ready: !!repairPlan.value,
-      blocker: needTurn ?? '这一轮没有修复计划（缺少请求体或 usage）',
+      blocker: needTurn ?? '无修复计划：缺请求体或 usage',
     },
     {
       id: 'prompt',
       label: 'prompt 变化',
-      hint: '模型实际看到的内容从哪里开始不一样',
+      hint: '模型可见 prompt 的最早分歧点',
       ready: !!promptDiff.value,
-      blocker: needTurn ?? '这一轮没有 prompt 对比',
+      blocker: needTurn ?? '无 prompt 对比',
     },
     {
       id: 'raw',
       label: '字节 diff',
-      hint: '原始 JSON 的字节差异。这是证据层，通常不是原因',
+      hint: '原始 JSON 字节 diff',
       ready: hasTurn,
       blocker: needTurn,
     },
     {
       id: 'optimizer',
       label: '优化器',
-      hint: '试算 S1 / S2 会怎么改这一轮；预览不会向上游发请求',
+      hint: 'S1 / S2 试算，不发上游请求',
       ready: hasTurn,
       blocker: needTurn,
     },
     {
       id: 'calibration',
       label: '准确性',
-      hint: '本地预测 vs provider 实测，误差有多大、还能不能信',
+      hint: '本地预测与 provider 实测的误差',
       ready: !!calibration.value && calibration.value.observed_turns > 0,
-      blocker: '还没有带 usage 的轮次可以校准',
+      blocker: '无带 usage 的轮次',
     },
     {
       id: 'rule',
       label: '缓存规则',
-      hint: '这个 provider 的缓存到底怎么切分、保留多久',
+      hint: 'provider 的缓存切分与保留期',
       ready: !!cacheRule.value,
-      blocker: '这个会话还没有足够轮次反推规则',
+      blocker: '轮次不足，无法反推',
     },
     {
       id: 'cost',
       label: '花费',
-      hint: '按部署方配置的单价估算的金额，不是账单',
+      hint: '按配置单价估算',
       ready: !!cost.value?.enabled,
-      blocker: '没有配置 PRICE_* 单价',
+      blocker: '未配置 PRICE_*',
     },
   ];
 });
 
-/** 当前 tab 若被数据变化挤掉，退回概览，不停在空壳上。 */
+/** 当前 tab 失效时退回概览。 */
 const currentTab = computed(() => {
   const found = tabs.value.find((tab) => tab.id === activeTab.value && tab.ready);
   return found ? found.id : 'overview';
@@ -166,17 +163,14 @@ const clientChip = computed(() => {
   return clientQualityTerm(quality);
 });
 
-/* ---- 会话头：命中率环、轮次分布、一句话结论 ---- */
+/* ---- 会话头 ---- */
 
-/** 部分命中轮数：cache_hits 里 token 没吃满 prompt 的那些。 */
+/** 部分命中：cache_hits 中 cached < input 的轮次。 */
 const partialTurns = computed(
   () => turns.value.filter((turn) => turn.cache_hit === true && (turn.token_usage?.cached_input_tokens ?? 0) < (turn.token_usage?.input_tokens ?? 0)).length,
 );
 
-/**
- * 完整命中轮数。后端的 cache_hits 把「部分命中」也算在命中里，
- * 分布条如果直接用 cache_hits 再加一次 partial，加起来会超过总轮数。
- */
+/** 完整命中 = cache_hits − 部分命中（后端把部分命中计入 cache_hits）。 */
 const fullHits = computed(() => Math.max((session.value?.cache_hits ?? 0) - partialTurns.value, 0));
 
 const hitTone = computed(() => {
@@ -187,7 +181,7 @@ const hitTone = computed(() => {
   return 'danger';
 });
 
-/** 环的 stroke-dasharray：周长 2πr ≈ 113.1，按命中率截取。 */
+/** 环的 stroke-dasharray，r = 18。 */
 const dialDash = computed(() => {
   const circumference = 2 * Math.PI * 18;
   const filled = Math.max(0, Math.min(1, hitRate.value ?? 0)) * circumference;
@@ -203,21 +197,18 @@ const sessionVerdict = computed(() => {
   const value = session.value;
   if (!value) return '';
   const observed = value.cache_hits + value.cache_misses;
-  if (observed === 0) return '还没有带 usage 的轮次，先在下面挑一轮看看 prompt。';
+  if (observed === 0) return '没有带 usage 的轮次。';
   const rate = value.cache_hits / observed;
-  if (rate >= 0.85) return '缓存基本接上了，剩下的问题集中在少数几轮。';
-  if (rate >= 0.5) return '缓存一半在起作用，浪费集中在少数几轮。';
-  return '缓存大面积没接上，先看浪费最多的那一轮。';
+  if (rate >= 0.85) return '缓存已接上，浪费集中在少数几轮。';
+  if (rate >= 0.5) return '命中约一半，浪费集中在少数几轮。';
+  return '缓存大面积未接上，先看浪费最多的轮次。';
 });
 
 function openTab(tab: 'causes' | 'calibration' | 'cost'): void {
   activeTab.value = tab;
 }
 
-/**
- * 从概览里点某一轮，落到真正能解释它的地方：先看怎么修，其次看 prompt 哪里变了，
- * 都没有才退回字节 diff。停在概览等于让用户自己再找一遍。
- */
+/** 点轮次落到对应视图：怎么修 → prompt 变化 → 字节 diff。 */
 async function openTurn(turnNumber: number): Promise<void> {
   await dash.selectTurn(turnNumber);
   if (repairPlan.value && repairPlan.value.plan.recoverable_tokens > 0) {
@@ -237,7 +228,7 @@ async function openTurn(turnNumber: number): Promise<void> {
     <header class="topbar">
       <div class="topbar__brand">
         <span class="topbar__logo" aria-hidden="true">
-          <!-- 与 docs/logo/logo-mark.svg 同一套路径：手性中心 + 四个互不相同的取代基（楔形键朝向观察者，虚楔形键背向观察者） -->
+          <!-- 与 docs/logo/logo-mark.svg 同一套路径 -->
           <svg viewBox="0 0 48 48" fill="none" stroke-linecap="round">
             <line x1="20.8" y1="22.65" x2="13" y2="18.15" stroke="#2f6bff" stroke-width="2.6" stroke-linecap="round"/>
             <line x1="27.07" y1="22.43" x2="34.86" y2="17.17" stroke="#47bfff" stroke-width="2.6" stroke-linecap="round"/>
@@ -256,12 +247,12 @@ async function openTurn(turnNumber: number): Promise<void> {
         </span>
         <div class="topbar__titles">
           <h1 class="topbar__name">Chiral-Recall</h1>
-          <p class="topbar__tag">查清楚每一次前缀缓存为什么没命中</p>
+          <p class="topbar__tag">前缀缓存诊断</p>
         </div>
       </div>
 
       <div class="topbar__actions">
-        <label class="live" :class="{ 'is-on': live }" :title="live ? '正在通过 SSE 接收新轮次' : '打开后自动接收新轮次'">
+        <label class="live" :class="{ 'is-on': live }" :title="live ? 'SSE 已连接' : '打开后自动接收新轮次'">
           <input v-model="live" type="checkbox" />
           <span class="live__dot" aria-hidden="true"></span>
           <span>实时</span>
@@ -287,24 +278,19 @@ async function openTurn(turnNumber: number): Promise<void> {
 
         <EmptyState
           v-if="!sessionDetail"
-          step="第 1 步 · 选一个会话"
-          title="左边还没有选中任何会话"
+          step="选一个会话"
+          title="还没有选中会话"
         >
-          <p class="prose">
-            Chiral-Recall 拦在 OpenAI 兼容 / Anthropic 端点前面，把每一轮请求里
-            <strong>模型到底看到了什么</strong>记下来，然后告诉你缓存为什么没接上。
-          </p>
           <ol class="steps">
             <li>
-              把客户端的 <code>base_url</code> 指向本代理（默认
+              把客户端 <code>base_url</code> 指向本代理（默认
               <code>http://localhost:9881/v1</code>），发一次请求。
             </li>
-            <li>左侧列表出现会话后，点进去。</li>
-            <li>点某一行轮次，右侧就会给出成因、prompt 变化和可执行的修复建议。</li>
+            <li>左侧出现会话后点进去。</li>
+            <li>点某一轮，右侧给出成因、prompt 变化与修复建议。</li>
           </ol>
           <p class="prose prose--dim">
-            一条重要约定：<strong>本地预测只是预测</strong>，实际命中一律看 provider 返回的
-            usage；两者矛盾时，界面会显示误差，而不是藏起来。
+            命中以 provider 返回的 usage 为准；本地预测与实际有出入时，界面显示误差。
           </p>
         </EmptyState>
 
@@ -325,11 +311,7 @@ async function openTurn(turnNumber: number): Promise<void> {
               </div>
             </div>
 
-            <!--
-              会话头只回答一件事：这个会话的缓存有没有起作用。
-              命中率做成环 + 分布条（一眼看出命中 / 部分 / 未命中 / 无数据的比例），
-              其余四个数字退成等宽的小格，不再各占一张大卡片抢注意力。
-            -->
+            <!-- 命中率环 + 轮次分布条；其余数字退成等宽小格 -->
             <div class="headline">
               <div class="dial" :class="`is-${hitTone}`">
                 <svg viewBox="0 0 44 44" aria-hidden="true">
@@ -394,7 +376,7 @@ async function openTurn(turnNumber: number): Promise<void> {
               <div class="turns-col__head">
                 <span class="turns-col__title">轮次</span>
                 <span class="turns-col__count cr-num">{{ turns.length }}</span>
-                <span class="turns-col__hint">最新的在最上面</span>
+                <span class="turns-col__hint">最新在上</span>
               </div>
               <TurnList
                 :turns="turns"
@@ -452,7 +434,7 @@ async function openTurn(turnNumber: number): Promise<void> {
               <div class="panel">
                 <div v-if="loadingSession || loadingTurn" class="panel__loading">
                   <span class="spinner"></span>
-                  正在读取…
+                  读取中…
                 </div>
 
                 <template v-else>
@@ -483,7 +465,7 @@ async function openTurn(turnNumber: number): Promise<void> {
                     <DiffViewer
                       :diff="diff"
                       :loading="false"
-                      empty-hint="这一轮没有可用的字节 diff。"
+                      empty-hint="本轮无字节 diff。"
                     />
                   </div>
 
@@ -507,16 +489,14 @@ async function openTurn(turnNumber: number): Promise<void> {
                     <CostPanel :cost="cost" />
                   </div>
 
-                  <div v-else class="cr-placeholder">
-                    先在上面选一轮，再看它的证据。
-                  </div>
+                  <div v-else class="cr-placeholder">先选一轮。</div>
                 </template>
               </div>
             </div>
           </section>
         </template>
 
-        <div v-else-if="loadingSession" class="cr-placeholder">正在打开会话…</div>
+        <div v-else-if="loadingSession" class="cr-placeholder">打开中…</div>
       </main>
     </div>
   </div>

@@ -11,7 +11,7 @@ const props = defineProps<{
 const lines = computed(() => (props.diff?.raw ?? '').split('\n'));
 
 function kindOf(line: string): string {
-  // 只认 unified diff 的行首标记，别把代码里的加号当成新增。
+  // 只认 unified diff 行首标记。
   if (line.startsWith('+++') || line.startsWith('---')) return '';
   if (line.startsWith('+')) return 'cr-diff-line--add';
   if (line.startsWith('-')) return 'cr-diff-line--del';
@@ -30,12 +30,12 @@ function kindOf(line: string): string {
         <span
           v-if="diff.optimizable === true"
           class="cr-chip cr-chip--ok"
-          title="这类未命中可以由优化器修复"
+          title="优化器可修复"
         >可优化</span>
         <span
           v-else-if="diff.optimizable === false"
           class="cr-chip"
-          title="这类未命中无法自动优化"
+          title="不可自动优化"
         >不可优化</span>
         <span v-if="diff.diff_type === 'unknown'" class="cr-chip cr-chip--warn">未分类</span>
 
@@ -55,7 +55,7 @@ function kindOf(line: string): string {
     </template>
 
     <div v-else class="cr-placeholder">
-      {{ emptyHint ?? '选一轮看它的字节 diff。' }}
+      {{ emptyHint ?? '先选一轮。' }}
     </div>
   </div>
 </template>
