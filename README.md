@@ -227,7 +227,7 @@ client = Anthropic(base_url="http://localhost:9881")
 | `TTL_SECONDS` | `86400` | **本地 radix tree** 的会话归属 TTL（24h），不是 provider 的缓存 TTL。调小会让暂停较久的对话被拆成新 session |
 | `UNIT_TTL_SECONDS` | `21600` | 本地缓存单元模型的 TTL（DeepSeek best-effort，默认 6 小时） |
 | `UNIT_INTERVAL_TOKENS` | `0` | 启用 `fixed_interval` 单元的 token 步长；provider 未公开 block size，默认关闭，先看校准里的 `suggested_block` |
-| `UPSTREAM_PROVIDER` | （自动） | `auto` / `deepseek` / `openai` / `xai` / `anthropic`；决定上游身份传播方式，URL 是网关时显式指定 |
+| `UPSTREAM_PROVIDER` | （自动） | `deepseek` / `openai`（含 `openai-compatible`）/ `xai` / `anthropic`；留空按 host 自动识别，URL 是网关时显式指定。决定上游身份传播方式 |
 | `PRICE_INPUT_PER_M` | `0` | 每 1M 非缓存输入 token 的价格；为 0 时成本功能关闭 |
 | `PRICE_CACHED_INPUT_PER_M` | `0` | 每 1M 缓存命中输入 token 的价格 |
 | `PRICE_CACHE_WRITE_PER_M` | `0` | 每 1M cache write token 的价格；不填时按输入价计算 |
