@@ -1,12 +1,10 @@
+<style>
+.dark .only-light{display:none}
+</style>
+
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/logo-lockup-dark.svg">
-    <img src="docs/logo/logo-lockup.svg" width="320" alt="lockup">
-  </picture>
+  <img src="docs/logo/logo-lockup.svg" class="only-light" width="300" alt="l">
+  <img src="docs/logo/logo-lockup-dark.svg" class="only-dark" width="300" alt="d">
 </p>
 
-<div align="center"><b>div align center</b></div>
-
-<br>
-
-<details><summary>折叠</summary>内容</details>
+<img src="docs/logo/logo-mark.svg" style="width:64px" alt="s">
