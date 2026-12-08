@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" role="img" aria-label="Chiral-Recall">
+  <!-- 外弧：上一次请求已经缓存下来的前缀 -->
+  <path d="M17.97 5.81A8.6 8.6 0 1 0 17.97 18.19" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round"/>
+  <!-- 内弧：这一次请求重新重建的前缀 -->
+  <path d="M13.61 8.01A4.3 4.3 0 1 0 13.61 15.99" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round"/>
+  <!-- 缺口里的点：两次前缀第一次出现分歧的位置 -->
+  <circle cx="20.7" cy="12" r="1.7" fill="#f59e0b"/>
+</svg>
