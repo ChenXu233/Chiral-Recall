@@ -16,19 +16,19 @@ defineProps<{
           <span class="cr-kpi__value cr-kpi__value--ok">
             {{ formatMoney(cost.session.saved, cost.pricing.currency) }}
           </span>
-          <span class="cr-kpi__sub">相比同样 prompt 全量重算</span>
+          <span class="cr-kpi__sub">对比全量重算</span>
         </div>
         <div class="cr-kpi">
           <span class="cr-kpi__label">实际花费</span>
           <span class="cr-kpi__value">{{ formatMoney(cost.session.actual, cost.pricing.currency) }}</span>
-          <span class="cr-kpi__sub">不用缓存要 {{ formatMoney(cost.session.full, cost.pricing.currency) }}</span>
+          <span class="cr-kpi__sub">无缓存需 {{ formatMoney(cost.session.full, cost.pricing.currency) }}</span>
         </div>
         <div class="cr-kpi">
           <span class="cr-kpi__label">浪费</span>
           <span class="cr-kpi__value cr-kpi__value--warn">
             {{ formatMoney(cost.session.wasted, cost.pricing.currency) }}
           </span>
-          <span class="cr-kpi__sub">未命中 / 部分命中时没被复用的输入</span>
+          <span class="cr-kpi__sub">未复用的输入</span>
         </div>
         <div class="cr-kpi">
           <span class="cr-kpi__label">prompt token</span>
@@ -41,7 +41,7 @@ defineProps<{
       </div>
 
       <section class="cr-section">
-        <h3 class="cr-section__title">配置的单价（每 1M token）</h3>
+        <h3 class="cr-section__title">单价（每 1M token）</h3>
         <table class="cr-table rate-table">
           <tbody>
             <tr><td>输入</td><td class="num cr-num">{{ formatRate(cost.pricing.input_per_m, cost.pricing.currency) }}</td></tr>
@@ -79,17 +79,16 @@ defineProps<{
       </section>
 
       <p class="cr-note">
-        金额按部署方填写的单价估算，不是账单。没有配 <code>PRICE_CACHE_WRITE_PER_M</code> 时，
-        缓存写入按输入价计。
+        按配置单价估算。未配 <code>PRICE_CACHE_WRITE_PER_M</code> 时缓存写入按输入价计。
       </p>
     </template>
 
     <div v-else class="cr-empty">
-      <p class="cr-empty__title">没有开启成本统计</p>
+      <p class="cr-empty__title">未开启成本统计</p>
       <p class="cr-empty__body">
-        配 <code>PRICE_INPUT_PER_M</code>、<code>PRICE_CACHED_INPUT_PER_M</code>、
-        <code>PRICE_OUTPUT_PER_M</code>（每 1M token；可选 <code>PRICE_CURRENCY</code> 与
-        <code>PRICE_CACHE_WRITE_PER_M</code>）才能算钱。这里不会猜任何数字。
+        需配 <code>PRICE_INPUT_PER_M</code>、<code>PRICE_CACHED_INPUT_PER_M</code>、
+        <code>PRICE_OUTPUT_PER_M</code>（每 1M token；可选 <code>PRICE_CURRENCY</code>、
+        <code>PRICE_CACHE_WRITE_PER_M</code>）。
       </p>
     </div>
   </div>

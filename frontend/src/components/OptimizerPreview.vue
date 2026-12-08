@@ -31,13 +31,13 @@ async function preview(next: 's1' | 's2'): Promise<void> {
   try {
     const response = await fetchOptimizerPreview(props.sessionId, props.turnNumber, next);
     if (!response) {
-      error.value = '预览请求失败：这一轮可能没有存下请求体。';
+      error.value = '预览失败：本轮可能没有请求体。';
       result.value = null;
     } else {
       result.value = response;
     }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '预览请求失败。';
+    error.value = err instanceof Error ? err.message : '预览失败。';
   } finally {
     loading.value = false;
   }
@@ -49,9 +49,8 @@ async function preview(next: 's1' | 's2'): Promise<void> {
     <section class="intro">
       <h3 class="intro__title">优化器预览</h3>
       <p class="intro__body">
-        下面两个按钮只是<strong>算一遍</strong>，不会向上游发送任何请求。S1 只重排工具顺序；
-        S2 会保留 baseline 前缀并追加变化的尾部，<strong>会改变模型读到的内容</strong>，
-        自己确认过再开。
+        只试算，不发上游请求。S1 重排工具顺序；S2 保留 baseline 前缀、变化追加到尾部，
+        <strong>会改变模型输入</strong>。
       </p>
     </section>
 
@@ -60,9 +59,9 @@ async function preview(next: 's1' | 's2'): Promise<void> {
         S1 · 重排工具
       </button>
       <button class="cr-btn" :disabled="loading" @click="preview('s2')">
-        S2 · 保留 baseline 前缀
+        S2 · 保 baseline 前缀
       </button>
-      <span v-if="loading" class="controls__state">计算中…</span>
+      <span v-if="loading" class="controls__state">试算中…</span>
     </div>
 
     <div v-if="error" class="cr-placeholder cr-placeholder--error">{{ error }}</div>
@@ -99,7 +98,7 @@ async function preview(next: 's1' | 's2'): Promise<void> {
       </div>
 
       <p v-if="result.preview.applied && mode === 's2'" class="line is-danger">
-        这一档会改变模型的输入。确认下面的字节 diff 之后，再决定要不要真的打开。
+        S2 会改变模型输入，确认下方字节 diff 后再启用。
       </p>
 
       <div v-if="result.byte_diff" class="diff-wrap">
@@ -109,17 +108,15 @@ async function preview(next: 's1' | 's2'): Promise<void> {
 
     <div v-else-if="appliedDiff" class="applied">
       <div class="applied__head">
-        <span class="cr-chip cr-chip--violet">这一轮实际被优化过</span>
-        <span class="cr-muted">模型发的 body 与优化前的 body 对比：</span>
+        <span class="cr-chip cr-chip--violet">本轮已被优化</span>
+        <span class="cr-muted">优化前后 body 对比</span>
       </div>
       <div class="diff-wrap">
         <DiffViewer :diff="appliedDiff" :loading="false" />
       </div>
     </div>
 
-    <div v-else class="cr-placeholder">
-      选 S1 或 S2 看优化器会把这一轮改成什么样。
-    </div>
+    <div v-else class="cr-placeholder">选 S1 或 S2 试算。</div>
   </div>
 </template>
 

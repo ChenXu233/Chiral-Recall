@@ -116,7 +116,7 @@ export function useDashboard() {
       sessionsTotal.value = data.total;
       sessionsError.value = '';
     } catch {
-      sessionsError.value = '取不到会话列表：代理没起来，或者 /api 被挡了。';
+      sessionsError.value = '取不到会话列表：代理未启动或 /api 被拦截。';
       sessions.value = [];
       sessionsTotal.value = 0;
     } finally {
@@ -132,7 +132,7 @@ export function useDashboard() {
       sessions.value = mergeUnique(sessions.value, data.sessions);
       sessionsTotal.value = data.total;
     } catch {
-      sessionsError.value = '加载更多会话失败。';
+      sessionsError.value = '加载更多失败。';
     } finally {
       loadingMore.value = false;
     }
@@ -145,7 +145,7 @@ export function useDashboard() {
       sessionsTotal.value = data.total;
       sessionsError.value = '';
     } catch {
-      // 瞬时失败不动现有列表：刷新失败不该把界面清空。
+      // 瞬时失败不清空列表。
     }
   }
 
@@ -180,7 +180,7 @@ export function useDashboard() {
       if (token !== sessionToken) return;
       if (error) {
         sessionDetail.value = null;
-        sessionError.value = '这个会话打不开：可能已被清理，或者 id 不属于本机。';
+        sessionError.value = '会话打不开：可能已清理，或 id 不属于本机。';
         return;
       }
       sessionDetail.value = data as SessionDetail;
@@ -198,7 +198,7 @@ export function useDashboard() {
     } catch (err) {
       if (token !== sessionToken) return;
       sessionDetail.value = null;
-      sessionError.value = err instanceof Error ? err.message : '这个会话打不开。';
+      sessionError.value = err instanceof Error ? err.message : '会话打不开。';
     } finally {
       if (token === sessionToken) loadingSession.value = false;
     }
@@ -260,13 +260,13 @@ export function useDashboard() {
       repairPlan.value = repair;
     } catch {
       if (token !== turnToken) return;
-      turnError.value = '这一轮的证据没取全，部分视图会是空的。';
+      turnError.value = '本轮证据未取全，部分视图为空。';
     } finally {
       if (token === turnToken) loadingTurn.value = false;
     }
   }
 
-  /** 顶部「上一轮 / 下一轮」导航用。turns 可能乱序，先排序再找位置。 */
+  /** turns 可能乱序，先排序再定位。 */
   function stepTurn(direction: 1 | -1): void {
     const ordered = [...turns.value].sort((a, b) => a.turn_number - b.turn_number);
     if (ordered.length === 0) return;

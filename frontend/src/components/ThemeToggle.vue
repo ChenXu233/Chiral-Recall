@@ -4,9 +4,9 @@ import { useTheme, type ThemeChoice } from '../composables/useTheme';
 const { choice, setTheme } = useTheme();
 
 const options: { value: ThemeChoice; label: string; title: string }[] = [
-  { value: 'system', label: '跟随系统', title: '跟随系统外观设置' },
-  { value: 'light', label: '亮色', title: '始终使用亮色' },
-  { value: 'dark', label: '暗色', title: '始终使用暗色' },
+  { value: 'system', label: '跟随系统', title: '跟随系统' },
+  { value: 'light', label: '亮色', title: '亮色' },
+  { value: 'dark', label: '暗色', title: '暗色' },
 ];
 </script>
 

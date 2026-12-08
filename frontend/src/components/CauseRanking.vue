@@ -18,11 +18,11 @@ function share(wasted: number, total: number): number | null {
       <div class="lede">
         <span class="lede__num cr-num">{{ formatInt(summary.wasted_tokens) }}</span>
         <div class="lede__text">
-          <p>个 prompt token 没被缓存复用。</p>
+          <p>prompt token 未被复用。</p>
           <p class="lede__sub">
-            来自 {{ summary.miss_turns }} 轮未命中、{{ summary.partial_hit_turns }} 轮部分命中；
-            另有 {{ summary.hit_turns }} 轮完整命中、{{ summary.first_turn_turns }} 轮首轮、
-            {{ summary.no_usage_turns }} 轮没有 usage。
+            {{ summary.miss_turns }} 轮未命中 · {{ summary.partial_hit_turns }} 轮部分命中 ·
+            {{ summary.hit_turns }} 轮命中 · {{ summary.first_turn_turns }} 轮首轮 ·
+            {{ summary.no_usage_turns }} 轮无 usage
           </p>
         </div>
       </div>
@@ -66,16 +66,16 @@ function share(wasted: number, total: number): number | null {
       </table>
 
       <p class="cr-note">
-        浪费 = provider 没从缓存里给的 prompt token。首轮与没有 usage 的轮次不计入合计；
-        部分命中只算没命中的那一段尾巴。共 {{ formatTokens(summary.wasted_tokens) }} token。
+        浪费 = provider 未从缓存提供的 prompt token，合计 {{ formatTokens(summary.wasted_tokens) }} tok；
+        首轮与无 usage 轮次不计入，部分命中只计未命中的尾段。
       </p>
     </template>
 
     <div v-else class="cr-empty">
-      <p class="cr-empty__title">还没有能排名的成因</p>
+      <p class="cr-empty__title">无可排名的成因</p>
       <p class="cr-empty__body">
-        成因排名依赖 provider 返回的 usage。流式请求记得带
-        <code>stream_options: {"include_usage": true}</code>，否则这一轮只会是「无 usage」。
+        成因排名依赖 provider usage。流式请求需带
+        <code>stream_options: {"include_usage": true}</code>。
       </p>
     </div>
   </div>

@@ -5,10 +5,8 @@ import { causeTerm, promptKindTerm } from '../lib/labels';
 import { formatAgo, formatMoney, formatPercent, formatTokens } from '../lib/format';
 
 /**
- * Overview：打开会话后第一眼看到的东西。
- *
- * 回答三件事：这个会话现在什么状况、哪里在浪费、下一步该点哪一轮。
- * 卡片统一成「标题 + 一句说明 + 内容 + 一个动作」，不再各画各的。
+ * 概览：会话状态、浪费分布、下一步去向。
+ * 卡片统一为「标题 + 一句说明 + 内容 + 一个动作」。
  */
 const props = defineProps<{
   session: Session;
@@ -42,13 +40,13 @@ const worstCause = computed(() => {
   return [...buckets].sort((a, b) => b.wasted_tokens - a.wasted_tokens)[0] ?? null;
 });
 
-/** 会话头已经给过结论，这里只说「下一步看哪」。 */
+/** 会话头给结论，这里只给去向。 */
 const headline = computed(() => {
   const observed = props.session.cache_hits + props.session.cache_misses;
-  if (observed === 0) return '还没有带 usage 的轮次，先在左边挑一轮看看 prompt。';
-  if (!topWaste.value.length) return '没有记录到浪费：命中的部分已经吃满了。';
+  if (observed === 0) return '没有带 usage 的轮次。';
+  if (!topWaste.value.length) return '无浪费记录。';
   const first = topWaste.value[0]!;
-  return `浪费最集中在第 ${first.turn.turn_number} 轮（${causeTerm(first.turn.cache_reason).short}），点它看能怎么修。`;
+  return `浪费最多在第 ${first.turn.turn_number} 轮（${causeTerm(first.turn.cache_reason).short}）。`;
 });
 
 const calibrationLine = computed(() => {
@@ -61,7 +59,7 @@ const calibrationLine = computed(() => {
     predictedText: formatPercent(calib.predicted_hit_rate),
     actualText: formatPercent(calib.actual_hit_rate),
     mae: formatTokens(calib.mean_abs_error_tokens),
-    trust: gap <= 0.1 ? '预测可信' : '预测偏了，以 usage 为准',
+    trust: gap <= 0.1 ? '预测可信' : '预测偏离，以 usage 为准',
     tone: gap <= 0.1 ? 'ok' : 'warn',
   };
 });
@@ -69,10 +67,7 @@ const calibrationLine = computed(() => {
 
 <template>
   <div class="overview">
-    <!--
-      会话头已经说过「这个会话什么状况」，这里不再重复同一句话，
-      直接给下一步：浪费集中在哪几轮、值不值得修。
-    -->
+    <!-- 会话头已给结论，这里直接给去向 -->
     <section class="overview__lede">
       <p class="overview__headline">{{ headline }}</p>
       <div class="overview__facts">
@@ -91,7 +86,7 @@ const calibrationLine = computed(() => {
       <section class="block">
         <header class="block__head">
           <h3 class="block__title">最大浪费</h3>
-          <p class="block__hint">按本轮未命中 token 排序。点一行直接跳过去。</p>
+          <p class="block__hint">按本轮未命中 token 排序，点一行跳过去。</p>
         </header>
 
         <ol v-if="topWaste.length" class="waste-list">
@@ -109,14 +104,14 @@ const calibrationLine = computed(() => {
           </li>
         </ol>
         <div v-else class="cr-empty">
-          <p class="cr-empty__body">没有记录到浪费：要么全部命中，要么还没数据。</p>
+          <p class="cr-empty__body">无浪费记录。</p>
         </div>
       </section>
 
       <section class="block">
         <header class="block__head">
           <h3 class="block__title">成因画像</h3>
-          <p class="block__hint">按浪费 token 排序的聚合结果。</p>
+          <p class="block__hint">按浪费 token 聚合。</p>
         </header>
 
         <div v-if="worstCause" class="top-cause">
@@ -135,17 +130,17 @@ const calibrationLine = computed(() => {
           <button class="cr-btn cr-btn--sm" @click="emit('openTab', 'causes')">看全部成因</button>
         </div>
         <div v-else class="cr-empty">
-          <p class="cr-empty__body">还没有可用于排名成因的轮次。</p>
+          <p class="cr-empty__body">无可排名的轮次。</p>
         </div>
       </section>
 
       <section v-if="calibrationLine" class="block">
         <header class="block__head">
           <h3 class="block__title">预测 vs 实际</h3>
-          <p class="block__hint">本地模型只是预测，provider usage 才是事实。</p>
+          <p class="block__hint">预测来自本地模型，实际命中看 usage。</p>
         </header>
 
-        <!-- 两条同刻度的条：预测高估还是低估，一眼看出来 -->
+        <!-- 两条同刻度 -->
         <div class="compare">
           <div class="compare__row">
             <span class="compare__label">预测</span>
@@ -176,7 +171,7 @@ const calibrationLine = computed(() => {
       <section v-if="cost?.enabled" class="block">
         <header class="block__head">
           <h3 class="block__title">钱</h3>
-          <p class="block__hint">按部署方配置的单价估算，不是发票。</p>
+          <p class="block__hint">按配置单价估算。</p>
         </header>
 
         <dl class="cr-kv">
