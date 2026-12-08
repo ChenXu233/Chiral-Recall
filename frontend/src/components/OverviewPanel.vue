@@ -86,7 +86,7 @@ const calibrationLine = computed(() => {
       <section class="block">
         <header class="block__head">
           <h3 class="block__title">最大浪费</h3>
-          <p class="block__hint">按本轮未命中 token 排序，点一行跳过去。</p>
+          <p class="block__hint">按未命中 token 排序。</p>
         </header>
 
         <ol v-if="topWaste.length" class="waste-list">

@@ -22,7 +22,7 @@ function kindOf(line: string): string {
 
 <template>
   <div class="diff">
-    <div v-if="loading" class="cr-placeholder">正在比对字节…</div>
+    <div v-if="loading" class="cr-placeholder">比对中…</div>
 
     <template v-else-if="diff">
       <div class="diff__head">
