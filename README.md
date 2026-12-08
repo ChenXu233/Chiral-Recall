@@ -40,9 +40,9 @@ Chiral-Recall 是一个 LLM API 反向代理，专门诊断 **prompt 前缀缓�
 ## 当前状态
 
 - **兼容层**：已实现。`/v1/chat/completions` 诊断、全路径 passthrough、流式转发、DeepSeek / OpenAI / Anthropic usage 解析、append-only 会话归属、会话命中统计。
-- **算法层**：分阶段实现中。请求前缀 DAG 与 DeepSeek 缓存单元模型（request_end / common_prefix）已落地；prompt-visible diff 与安全优化器仍是设计。见 [白皮书](docs/whitepaper.md)。
-- **Dashboard**：会话 / KPI / turn / prompt diff / 成因 / 校准 / 优化预览的完整界面（Vue 3）。
-- **优化器**：安全等级 S0–S2 已实现，默认 `off`。S1 只重排 tools；S2 保留 baseline 消息前缀并追加变化尾部，会改变语义，需显式开启。
+- **算法层**：请求前缀 DAG、DeepSeek 四种缓存单元（request_end / output_end / common_prefix / fixed_interval）、prompt-visible diff 与最早分歧均已实现；`fixed_interval` 默认关闭，按校准建议开。
+- **优化层**：S0–S2 已实现，S3 明确不做，默认 `off`。S0 只观察；S1 只重排 tools；S2 保留 baseline 消息前缀并追加变化尾部，会改变语义，需显式开启。设计与边界见 [白皮书](docs/whitepaper.md)。
+- **Dashboard**：会话 / KPI / turn / prompt diff / 成因 / 校准 / 优化预览的完整界面（Vue 3），九视图 + 亮暗双主题。
 
 > 本地预测是**预测**，不是事实。实际命中一律以响应 usage 为准；两者不一致时，Dashboard 显示误差，而不是把它藏起来。
 
