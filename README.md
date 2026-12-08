@@ -13,27 +13,9 @@ Chiral-Recall 是一个 LLM API 反向代理，专门诊断 **prompt 前缀缓�
 
 重点适配 **DeepSeek 这类「前缀命中即缓存」的 OpenAI-compatible 上游**，同时兼容 Anthropic Messages API 和普通 OpenAI-compatible 网关。
 
-**目录**：[名字与标记](#名字与标记) · [当前状态](#当前状态) · [为什么是前缀缓存](#为什么是前缀缓存) · [快速开始](#快速开始) · [能力](#能力) · [配置](#配置) · [API](#api) · [项目结构](#项目结构) · [开发](#开发) · [文档](#文档) · [许可](#许可)
+名字取得直白：**chiral** 是岔开那一步（岔开之后就是镜像，对不上），**Recall** 是岔开之前还找得回来的那段前缀。
 
----
-
-## 名字与标记
-
-上面的标记画的是一个**手性中心**：中间一个原子，四个取代基互不相同——两根实线键，一根实心楔形键（朝向观察者），一根虚楔形键（背向观察者）。这是化学里画手性分子的标准画法，也是 chiral 的字面意思：镜像过来对不上。
-
-缓存前缀是同一回事。内容看着没变，可只要在某个位置岔开一步，后面整段就再也复用不了；能复用的只有岔开之前那一段，那就是 **Recall**。所以项目叫 Chiral-Recall：手性的那部分，和找回来的那部分。
-
-没有底色，没有渐变。中心原子跟主题文字色走（亮色下是深色、暗色下换成浅色），四个取代基用 `frontend/src/styles/tokens.css` 里的品牌色——蓝 `#2f6bff`、紫 `#6d3fe0`、青 `#47bfff`、琥珀 `#f59e0b`。
-
-| 文件 | 用途 |
-|---|---|
-| `docs/logo/logo-mark.svg` | 主标记（透明底，中心原子 `currentColor`） |
-| `docs/logo/logo-mark-dark.svg` | 暗色底用，中心原子改为 `#e3e9f1` |
-| `docs/logo/logo-mark-mono.svg` | 单色，全部 `currentColor` |
-| `docs/logo/logo-lockup.svg` / `logo-lockup-dark.svg` | 标记 + 字标，亮 / 暗两版 |
-| `docs/logo/logo-preview.png` | [尺寸阶梯与全部形态预览](docs/logo/logo-preview.png) |
-
-`frontend/public/favicon.svg` 与 Dashboard 顶栏用的是同一套路径，没有第二份。
+**目录**：[当前状态](#当前状态) · [为什么是前缀缓存](#为什么是前缀缓存) · [快速开始](#快速开始) · [能力](#能力) · [配置](#配置) · [API](#api) · [项目结构](#项目结构) · [开发](#开发) · [文档](#文档) · [许可](#许可)
 
 ---
 
@@ -316,7 +298,7 @@ frontend/           # Vue 3 + Vite Dashboard
 docs/
   whitepaper.md     # 设计与算法
   guide/            # Dashboard 指南与截图
-  logo/             # 品牌标记（SVG / 预览）
+  logo/             # 品牌标记（SVG / 预览，清单见 logo/README.md）
   swagger.*         # 手维护的 OpenAPI spec
 ```
 
@@ -354,6 +336,7 @@ CI / 发版见 [docs/ci.md](docs/ci.md)。
 - [设计与算法（白皮书）](docs/whitepaper.md) —— 真实缓存模型、前缀 DAG、单元模型、diff、优化器安全边界
 - [Dashboard 指南](docs/guide/dashboard.md) —— 界面、字段与已知限制
 - [构建与发版](docs/ci.md) —— 仓库分工、流水线、密钥
+- [品牌标记](docs/logo/README.md) —— 标记与字标的变体、配色
 - [OpenAPI Spec](docs/swagger.yaml) —— `docs/swagger.json` 是运行时提供的那份，`swagger.yaml` 是给人读的镜像，两者路径与定义由测试强制对齐
 
 ---
