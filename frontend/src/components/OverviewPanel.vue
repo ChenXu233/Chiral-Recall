@@ -107,8 +107,9 @@ const calibrationLine = computed(() => {
 
         <div v-if="worstCause" class="top-cause">
           <div class="top-cause__head">
-            <span class="cr-chip cr-chip--mono cr-chip--danger">{{ worstCause.reason }}</span>
-            <span class="top-cause__label">{{ causeTerm(worstCause.reason).short }}</span>
+            <span class="cr-chip cr-chip--mono cr-chip--danger" :title="worstCause.reason">
+              {{ causeTerm(worstCause.reason).short }}
+            </span>
           </div>
           <div class="top-cause__stats">
             <span class="cr-num">{{ formatTokens(worstCause.wasted_tokens) }} tok</span>
@@ -305,11 +306,6 @@ const calibrationLine = computed(() => {
   align-items: center;
   gap: var(--cr-space-2);
   flex-wrap: wrap;
-}
-
-.top-cause__label {
-  font-size: var(--cr-text-md);
-  font-weight: 650;
 }
 
 .top-cause__stats {
