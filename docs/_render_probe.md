@@ -1,10 +1,6 @@
-<style>
-.dark .only-light{display:none}
-</style>
-
 <p align="center">
-  <img src="docs/logo/logo-lockup.svg" class="only-light" width="300" alt="l">
-  <img src="docs/logo/logo-lockup-dark.svg" class="only-dark" width="300" alt="d">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cnb.cool/ChenXu233/Chiral-Recall/-/git/raw/master/docs/logo/logo-lockup-dark.svg">
+    <img src="docs/logo/logo-lockup.svg" width="320" alt="lockup">
+  </picture>
 </p>
-
-<img src="docs/logo/logo-mark.svg" style="width:64px" alt="s">
