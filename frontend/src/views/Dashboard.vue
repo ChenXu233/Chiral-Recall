@@ -342,8 +342,8 @@ async function openTurn(turnNumber: number): Promise<void> {
                   <span v-if="session.cache_unknown" class="is-faint" :style="{ width: turnShare(session.cache_unknown) }"></span>
                 </div>
                 <div class="legend">
-                  <span><i class="cr-dot is-ok"></i>{{ fullHits }} 命中</span>
-                  <span><i class="cr-dot is-warn"></i>{{ partialTurns }} 部分命中</span>
+                  <span v-if="fullHits"><i class="cr-dot is-ok"></i>{{ fullHits }} 完整命中</span>
+                  <span v-if="partialTurns"><i class="cr-dot is-warn"></i>{{ partialTurns }} 部分命中</span>
                   <span><i class="cr-dot is-danger"></i>{{ session.cache_misses }} 未命中</span>
                   <span v-if="session.cache_unknown"><i class="cr-dot"></i>{{ session.cache_unknown }} 无 usage</span>
                 </div>
