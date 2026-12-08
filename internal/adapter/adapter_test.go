@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
@@ -630,5 +631,85 @@ func TestAnthropicToolBlockRoundTrip(t *testing.T) {
 		if typeValue != "tool_use" {
 			t.Fatalf("tool_use block lost: %s", encoded)
 		}
+	}
+}
+
+// A reorder-only change must stay reorder-only on the way out: rebuilding tool
+// definitions through a map reorders keys and escapes HTML characters, which
+// showed up as "tools_definition_changed" in the optimizer preview.
+func TestEncodeKeepsToolBytesForReorder(t *testing.T) {
+	raw := `{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[` +
+		`{"type":"function","function":{"description":"a & b < c","name":"grep","parameters":{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]}}},` +
+		`{"type":"function","function":{"name":"read_file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}]}`
+
+	req, err := Decode("openai", []byte(raw))
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+	req.Tools[0], req.Tools[1] = req.Tools[1], req.Tools[0]
+
+	encoded, err := Encode(req)
+	if err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+	if strings.Contains(string(encoded), `\u0026`) || strings.Contains(string(encoded), `\u003c`) {
+		t.Fatalf("HTML-escaped tool bytes: %s", encoded)
+	}
+	if !strings.Contains(string(encoded), `"description":"a & b < c"`) {
+		t.Fatalf("tool description not preserved verbatim: %s", encoded)
+	}
+}
+
+// An edited schema must go through the rebuild path and carry the new schema.
+func TestEncodeRebuildsChangedTool(t *testing.T) {
+	raw := `{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"grep","parameters":{"type":"object","properties":{}}}}]}`
+	req, err := Decode("openai", []byte(raw))
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+	req.Tools[0].Schema = json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string"}}}`)
+
+	encoded, err := Encode(req)
+	if err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+	var out struct {
+		Tools []struct {
+			Function struct {
+				Name       string          `json:"name"`
+				Parameters json.RawMessage `json:"parameters"`
+			} `json:"function"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(encoded, &out); err != nil {
+		t.Fatalf("encoded output invalid JSON: %v", err)
+	}
+	if len(out.Tools) != 1 || out.Tools[0].Function.Name != "grep" {
+		t.Fatalf("tool lost: %s", encoded)
+	}
+	if !strings.Contains(string(out.Tools[0].Function.Parameters), `"pattern"`) {
+		t.Fatalf("new schema not written: %s", encoded)
+	}
+}
+
+// Anthropic tools take the same verbatim route; input_schema is the schema field.
+func TestEncodeKeepsAnthropicToolBytes(t *testing.T) {
+	raw := `{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[` +
+		`{"description":"a & b","input_schema":{"type":"object","properties":{}},"name":"grep"},` +
+		`{"name":"read_file","input_schema":{"type":"object","properties":{"path":{"type":"string"}}}}]}`
+	req, err := Decode("anthropic", []byte(raw))
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+	req.Tools[0], req.Tools[1] = req.Tools[1], req.Tools[0]
+	encoded, err := Encode(req)
+	if err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+	if strings.Contains(string(encoded), `\u0026`) {
+		t.Fatalf("HTML-escaped tool bytes: %s", encoded)
+	}
+	if !strings.Contains(string(encoded), `"description":"a & b"`) {
+		t.Fatalf("tool description not preserved: %s", encoded)
 	}
 }

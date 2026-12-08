@@ -162,7 +162,7 @@ func encodeOpenai(req *types.Request) ([]byte, error) {
 	// messages
 	msgs := encodeOpenaiMessages(req)
 	buf.WriteString(",\"messages\":")
-	msgsRaw, err := json.Marshal(msgs)
+	msgsRaw, err := marshalJSON(msgs)
 	if err != nil {
 		return nil, err
 	}
@@ -170,15 +170,11 @@ func encodeOpenai(req *types.Request) ([]byte, error) {
 
 	// tools
 	if len(req.Tools) > 0 {
-		tools, err := encodeOpenaiTools(req.Tools)
+		toolsRaw, err := encodeOpenaiTools(req.Tools)
 		if err != nil {
 			return nil, err
 		}
 		buf.WriteString(",\"tools\":")
-		toolsRaw, err := json.Marshal(tools)
-		if err != nil {
-			return nil, err
-		}
 		buf.Write(toolsRaw)
 	}
 
@@ -232,38 +228,60 @@ func encodeOpenaiMessages(req *types.Request) []interface{} {
 	return result
 }
 
-func encodeOpenaiTools(tools []types.Tool) ([]map[string]interface{}, error) {
-	result := make([]map[string]interface{}, 0, len(tools))
-	for _, t := range tools {
+// encodeOpenaiTools writes the tools array. A tool whose definition still
+// matches the bytes it was decoded from is emitted verbatim: rebuilding it
+// through a map reorders keys and escapes HTML characters, which shows up as a
+// definition change in the byte diff even when only the order moved.
+func encodeOpenaiTools(tools []types.Tool) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('[')
+	for i, t := range tools {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		if raw := openaiToolRawIfUnchanged(t); raw != nil {
+			buf.Write(raw)
+			continue
+		}
 		wrapper := map[string]interface{}{
 			"type": "function",
+			"function": map[string]interface{}{
+				"name":       t.Name,
+				"parameters": json.RawMessage(t.Schema),
+			},
 		}
-
-		if t.Raw != nil {
-			// Try to reconstruct from Raw to preserve original structure
-			var wrapperCheck struct {
-				Function json.RawMessage `json:"function"`
-			}
-			if err := json.Unmarshal(t.Raw, &wrapperCheck); err == nil && len(wrapperCheck.Function) > 0 {
-				// Use the original raw function block, just update name/params
-				var fnMap map[string]interface{}
-				if err := json.Unmarshal(wrapperCheck.Function, &fnMap); err == nil {
-					fnMap["name"] = t.Name
-					fnMap["parameters"] = json.RawMessage(t.Schema)
-					wrapper["function"] = fnMap
-					result = append(result, wrapper)
-					continue
-				}
-			}
+		encoded, err := marshalJSON(wrapper)
+		if err != nil {
+			return nil, err
 		}
-
-		// Fallback: build fresh
-		fn := map[string]interface{}{
-			"name":       t.Name,
-			"parameters": json.RawMessage(t.Schema),
-		}
-		wrapper["function"] = fn
-		result = append(result, wrapper)
+		buf.Write(encoded)
 	}
-	return result, nil
+	buf.WriteByte(']')
+	return buf.Bytes(), nil
+}
+
+// openaiToolRawIfUnchanged returns the tool object exactly as received when the
+// decoded tool still describes it. Rebuilding an unchanged definition through a
+// map reorders keys and escapes HTML characters, which turns an order-only
+// change into a definition change in the byte diff.
+func openaiToolRawIfUnchanged(t types.Tool) []byte {
+	if len(t.Raw) == 0 {
+		return nil
+	}
+	var wrapper map[string]json.RawMessage
+	if err := json.Unmarshal(t.Raw, &wrapper); err != nil {
+		return nil
+	}
+	fn, ok := wrapper["function"]
+	if !ok {
+		return nil
+	}
+	var container map[string]json.RawMessage
+	if err := json.Unmarshal(fn, &container); err != nil {
+		return nil
+	}
+	if !toolUnchanged(t, container, "parameters") {
+		return nil
+	}
+	return t.Raw
 }

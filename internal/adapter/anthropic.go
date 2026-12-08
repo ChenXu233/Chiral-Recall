@@ -165,7 +165,7 @@ func encodeAnthropic(req *types.Request) ([]byte, error) {
 		})
 	}
 	buf.WriteString(",\"messages\":")
-	msgsRaw, err := json.Marshal(msgs)
+	msgsRaw, err := marshalJSON(msgs)
 	if err != nil {
 		return nil, err
 	}
@@ -173,15 +173,11 @@ func encodeAnthropic(req *types.Request) ([]byte, error) {
 
 	// tools
 	if len(req.Tools) > 0 {
-		tools, err := encodeAnthropicTools(req.Tools)
+		toolsRaw, err := encodeAnthropicTools(req.Tools)
 		if err != nil {
 			return nil, err
 		}
 		buf.WriteString(",\"tools\":")
-		toolsRaw, err := json.Marshal(tools)
-		if err != nil {
-			return nil, err
-		}
 		buf.Write(toolsRaw)
 	}
 
@@ -197,14 +193,44 @@ func encodeAnthropic(req *types.Request) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func encodeAnthropicTools(tools []types.Tool) ([]map[string]interface{}, error) {
-	result := make([]map[string]interface{}, 0, len(tools))
-	for _, t := range tools {
-		toolObj := map[string]interface{}{
+// encodeAnthropicTools writes the tools array, reusing the bytes each tool
+// arrived with so a reorder stays an order-only change.
+func encodeAnthropicTools(tools []types.Tool) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('[')
+	for i, t := range tools {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		if raw := anthropicToolRawIfUnchanged(t); raw != nil {
+			buf.Write(raw)
+			continue
+		}
+		encoded, err := marshalJSON(map[string]interface{}{
 			"name":         t.Name,
 			"input_schema": json.RawMessage(t.Schema),
+		})
+		if err != nil {
+			return nil, err
 		}
-		result = append(result, toolObj)
+		buf.Write(encoded)
 	}
-	return result, nil
+	buf.WriteByte(']')
+	return buf.Bytes(), nil
+}
+
+// anthropicToolRawIfUnchanged returns the tool object exactly as received when
+// the decoded tool still describes it.
+func anthropicToolRawIfUnchanged(t types.Tool) []byte {
+	if len(t.Raw) == 0 {
+		return nil
+	}
+	var wrapper map[string]json.RawMessage
+	if err := json.Unmarshal(t.Raw, &wrapper); err != nil {
+		return nil
+	}
+	if !toolUnchanged(t, wrapper, "input_schema") {
+		return nil
+	}
+	return t.Raw
 }

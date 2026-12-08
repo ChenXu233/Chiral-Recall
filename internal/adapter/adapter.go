@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
@@ -120,6 +121,50 @@ func escapeJSONString(s string) string {
 		}
 	}
 	return buf.String()
+}
+
+// marshalJSON serializes v the way providers do: no HTML escaping. Go's
+// encoding/json turns &, < and > into \u0026/\u003c/\u003e by default, which
+// would turn an unchanged prefix into a byte-level diff.
+func marshalJSON(v interface{}) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+// jsonEqual reports whether two JSON documents are semantically equal,
+// ignoring key order and whitespace.
+func jsonEqual(a, b []byte) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == len(b)
+	}
+	var av, bv interface{}
+	da := json.NewDecoder(bytes.NewReader(a))
+	db := json.NewDecoder(bytes.NewReader(b))
+	da.UseNumber()
+	db.UseNumber()
+	if err := da.Decode(&av); err != nil {
+		return false
+	}
+	if err := db.Decode(&bv); err != nil {
+		return false
+	}
+	return reflect.DeepEqual(av, bv)
+}
+
+// toolUnchanged reports whether a decoded tool still matches the object it came
+// from. Providers nest the schema under different keys, so the caller picks the
+// container and passes the schema field name.
+func toolUnchanged(t types.Tool, container map[string]json.RawMessage, schemaField string) bool {
+	var name string
+	if err := json.Unmarshal(container["name"], &name); err != nil || name != t.Name {
+		return false
+	}
+	return jsonEqual(container[schemaField], t.Schema)
 }
 
 // joinSystemParts joins multiple system message content parts with newlines.
