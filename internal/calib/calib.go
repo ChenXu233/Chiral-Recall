@@ -1,8 +1,6 @@
 package calib
 
 import (
-	"fmt"
-
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
 
@@ -52,7 +50,6 @@ type Stats struct {
 	BlockAlignment      map[int]float64       `json:"block_alignment,omitempty"`
 	SuggestedBlock      int                   `json:"suggested_block,omitempty"`
 	SuggestedBlockShare float64               `json:"suggested_block_share,omitempty"`
-	Hints               []string              `json:"hints,omitempty"`
 }
 
 // Summarize computes calibration statistics for a set of turns.
@@ -147,7 +144,6 @@ func Summarize(turns []*types.Turn) *Stats {
 	}
 
 	stats.estimateBlockSize(turns)
-	stats.addHints()
 	return stats
 }
 
@@ -193,36 +189,4 @@ func (s *Stats) estimateBlockSize(turns []*types.Turn) {
 	}
 	// Without enough evidence keep the raw alignment map but no suggestion.
 	s.SuggestedBlockShare = 0
-}
-
-// addHints explains the numbers in plain language; the UI shows them next to
-// the predicted-vs-actual comparison.
-func (s *Stats) addHints() {
-	if s.Turns == 0 {
-		s.Hints = append(s.Hints, "No turns recorded yet.")
-		return
-	}
-	if s.ObservedTurns == 0 {
-		s.Hints = append(s.Hints, "No turn has provider usage yet; predictions cannot be calibrated.")
-		return
-	}
-	if s.ObservedTurns < s.Turns {
-		s.Hints = append(s.Hints, fmt.Sprintf("%d of %d turns have no usage (streaming needs stream_options.include_usage); they are excluded from calibration.",
-			s.Turns-s.ObservedTurns, s.Turns))
-	}
-	if s.PredictedTurns == 0 && s.HitTurnsActual > 0 {
-		s.Hints = append(s.Hints, "The provider reports cache hits but the local model predicted none; a unit kind is probably not modeled yet.")
-	}
-	if s.ObservedTurns >= 3 && s.AbsErrorRatio > 0.2 {
-		s.Hints = append(s.Hints, "Local predictions are far from actual usage; treat usage as authoritative.")
-	}
-	if s.BiasTokens > 50 {
-		s.Hints = append(s.Hints, "Predictions run high: units may not have been persisted yet or may have expired.")
-	}
-	if s.BiasTokens < -50 {
-		s.Hints = append(s.Hints, "Predictions run low: the provider probably hit a prefix the local model does not record.")
-	}
-	if s.HitAccuracy > 0 && s.HitAccuracy < 1 && s.ObservedTurns > 0 {
-		s.Hints = append(s.Hints, fmt.Sprintf("Hit/miss verdict matched %d of %d observed turns.", s.HitClassCorrect, s.ObservedTurns))
-	}
 }

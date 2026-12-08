@@ -376,7 +376,7 @@ block_alignment       = actual 命中 token 能被 16/32/64/…/1024 整除的�
 suggested_block       = 观测到 ≥5 次命中且整除比例 ≥80% 时的候选 block size
 ```
 
-同时返回 `hints`：覆盖率不足、预测长期偏高/偏低、命中判定不一致时给出直白说明。界面必须显示“这些是 predicted，usage 才是事实”；偏差大时明确写“本地预测不可信”。
+这些数字就是全部结论：界面只画它们，不再附一段说明文字。
 
 `suggested_block` 只用来决定是否开启 `UNIT_INTERVAL_TOKENS`，不能反过来修改历史 turn。
 

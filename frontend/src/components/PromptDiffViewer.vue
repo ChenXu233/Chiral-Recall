@@ -6,28 +6,11 @@ defineProps<{
   diff: PromptDiffResult | null;
   loading: boolean;
 }>();
-
-const EXPLAIN: Record<string, string> = {
-  append_only:
-    '只追加了消息，上一轮 prompt 是本轮的前缀，provider 本应命中上一轮缓存。这一轮如果没命中，问题多半在 provider 侧。',
-  identical:
-    'prompt 与上一轮逐字节相同。这里还不命中，只能是 TTL 到期、缓存没落盘或路由换了节点。',
-  http_only:
-    '模型看到的 prompt 完全一样，只有顶层 JSON 的字节布局不同。这不是缓存味道，别当成原因修。',
-  suffix_changed: '变化在末尾，前缀仍然可以复用，只有尾部要重算。',
-  mid_history_changed: '变化在历史消息中间，从那条消息往后全部失效。',
-  system_changed: 'system 消息被改写了，整个前缀跟着失效。',
-  tools_order_changed: '工具定义顺序变了。顺序也是缓存键的一部分。',
-  tools_definition_changed: '某个工具的定义内容变了。',
-  model_changed: '同一个会话换了 model，缓存不跨模型共享。',
-  cache_control_changed: 'cache_control 标记的位置或数量变了。',
-  first_turn: '这是会话第一轮，没有可比对象。',
-};
 </script>
 
 <template>
   <div class="prompt-diff">
-    <div v-if="loading" class="cr-placeholder">正在比对 prompt…</div>
+    <div v-if="loading" class="cr-placeholder">比对中…</div>
 
     <template v-else-if="diff">
       <div class="prompt-diff__body cr-scroll">
@@ -38,13 +21,9 @@ const EXPLAIN: Record<string, string> = {
             {{ diff.prompt_equal ? 'prompt 相同' : 'prompt 有变' }}
           </span>
           <span class="cr-chip" :class="diff.raw_equal ? '' : 'cr-chip--warn'">
-            {{ diff.raw_equal ? '原始字节相同' : '原始字节不同' }}
+            {{ diff.raw_equal ? '字节相同' : '字节不同' }}
           </span>
         </div>
-
-        <p class="explain">
-          {{ EXPLAIN[diff.kind] ?? promptKindTerm(diff.kind).hint }}
-        </p>
 
         <div v-if="diff.first_divergence" class="divergence">
           <div class="divergence__bar">
@@ -73,7 +52,7 @@ const EXPLAIN: Record<string, string> = {
       </div>
     </template>
 
-    <div v-else class="cr-placeholder">这一轮没有 prompt 对比结果。</div>
+    <div v-else class="cr-placeholder">本轮无 prompt 对比。</div>
   </div>
 </template>
 
@@ -102,16 +81,6 @@ const EXPLAIN: Record<string, string> = {
 .head__label {
   font-size: var(--cr-text-md);
   font-weight: 600;
-}
-
-.explain {
-  padding: 10px 12px;
-  font-size: var(--cr-text-sm);
-  line-height: 1.75;
-  color: var(--cr-text-dim);
-  background: var(--cr-bg-sunken);
-  border: 1px solid var(--cr-border-subtle);
-  border-radius: var(--cr-radius-sm);
 }
 
 .divergence {

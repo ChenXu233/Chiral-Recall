@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { Turn } from '../types';
-import { causeTerm, hitVerdict, promptKindTerm, unitKindLabel } from '../lib/labels';
+import { causeTerm, hitVerdict } from '../lib/labels';
 import { formatTokens } from '../lib/format';
 
 const props = defineProps<{
@@ -13,7 +13,7 @@ const emit = defineEmits<{
   select: [turnNumber: number];
 }>();
 
-/** 最新在上：排查时最近一轮才是要看的。 */
+/** 最新在上。 */
 const ordered = computed(() => [...props.turns].sort((a, b) => b.turn_number - a.turn_number));
 
 function cachedRatio(turn: Turn): number {
@@ -27,20 +27,11 @@ function hasUsage(turn: Turn): boolean {
 }
 
 function tooltip(turn: Turn): string {
-  const lines = [
-    `#${turn.turn_number} · ${hitVerdict(turn).short}`,
-    `成因：${causeTerm(turn.cache_reason).hint}`,
-  ];
-  if (turn.prompt_diff_kind) lines.push(`prompt diff：${promptKindTerm(turn.prompt_diff_kind).hint}`);
+  const lines: string[] = [];
+  if (turn.prompt_diff_kind) lines.push(`prompt diff：${turn.prompt_diff_kind}`);
   if (turn.provider_cache_miss_reason) lines.push(`provider 自述：${turn.provider_cache_miss_reason}`);
-  if (turn.predicted_unit_kind) lines.push(`本地预测单元：${unitKindLabel(turn.predicted_unit_kind)}`);
+  if (turn.predicted_unit_kind) lines.push(`预测单元：${turn.predicted_unit_kind}`);
   return lines.join('\n');
-}
-
-/** 成因中文与结果中文撞车时不重复一遍，英文标识已经够看了。 */
-function showCauseHint(turn: Turn): boolean {
-  const cause = causeTerm(turn.cache_reason).short;
-  return cause !== '—' && cause !== hitVerdict(turn).short;
 }
 
 function toneClass(tone: string): string {
@@ -55,7 +46,7 @@ function toneClass(tone: string): string {
       :key="turn.turn_number"
       class="turn"
       :class="{ 'is-selected': turn.turn_number === selectedTurn }"
-      :title="tooltip(turn)"
+      :title="tooltip(turn) || undefined"
       @click="emit('select', turn.turn_number)"
     >
       <div class="turn__head">
@@ -70,26 +61,23 @@ function toneClass(tone: string): string {
       </div>
 
       <div class="turn__cause">
-        <span class="cr-chip cr-chip--mono" :class="toneClass(causeTerm(turn.cache_reason).tone)">
-          {{ turn.cache_reason ?? 'no cause' }}
-        </span>
-        <span v-if="showCauseHint(turn)" class="turn__cause-hint">
-          {{ causeTerm(turn.cache_reason).short }}
-        </span>
+        <span
+          class="cr-chip cr-chip--mono"
+          :class="toneClass(causeTerm(turn.cache_reason).tone)"
+          :title="turn.cache_reason ?? undefined"
+        >{{ causeTerm(turn.cache_reason).short }}</span>
       </div>
 
-      <!-- 「实际」是事实，「预测」是本地估算：两者分开放，不混成一行让人误以为同源 -->
+      <!-- 实际来自 usage，预测来自本地模型：分开摆，不并成一行 -->
       <div class="turn__tokens">
         <span class="turn__actual">
           实际 <b class="cr-num">{{ formatTokens(turn.token_usage?.cached_input_tokens) }}</b>
           <span class="cr-faint">/</span>
           <span class="cr-num">{{ formatTokens(turn.token_usage?.input_tokens) }}</span>
         </span>
-        <span
-          v-if="turn.predicted_hit_tokens"
-          class="turn__pred cr-num"
-          title="本地缓存单元模型预测的命中 token；实际以 usage 为准"
-        >预测 {{ formatTokens(turn.predicted_hit_tokens) }}</span>
+        <span v-if="turn.predicted_hit_tokens" class="turn__pred cr-num">
+          预测 {{ formatTokens(turn.predicted_hit_tokens) }}
+        </span>
       </div>
 
       <span v-if="hasUsage(turn)" class="cr-bar cr-bar--thin turn__bar" :class="toneClass(hitVerdict(turn).tone)">
@@ -98,7 +86,7 @@ function toneClass(tone: string): string {
     </button>
 
     <div v-if="turns.length === 0" class="cr-empty">
-      <p>这个会话还没有记录到轮次。</p>
+      <p>还没有轮次。</p>
     </div>
   </div>
 </template>
@@ -239,14 +227,6 @@ function toneClass(tone: string): string {
 
 .turn__cause .cr-chip.is-neutral {
   color: var(--cr-text-dim);
-}
-
-.turn__cause-hint {
-  font-size: var(--cr-text-2xs);
-  color: var(--cr-text-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .turn__tokens {

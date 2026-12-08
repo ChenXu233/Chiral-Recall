@@ -37,9 +37,9 @@ function biasTone(value: number): string {
 
 const biasWords = computed(() => {
   const value = props.calibration?.bias_tokens ?? 0;
-  if (value > 50) return '预测偏高：本地模型以为能命中，实际没有。';
-  if (value < -50) return '预测偏低：实际命中比本地模型算的更多。';
-  return '预测基本无偏。';
+  if (value > 50) return '预测偏高';
+  if (value < -50) return '预测偏低';
+  return '无偏';
 });
 </script>
 
@@ -67,12 +67,12 @@ const biasWords = computed(() => {
           <span class="cr-kpi__value" :class="`cr-kpi__value--${biasTone(calibration.bias_tokens)}`">
             {{ calibration.bias_tokens > 0 ? '+' : '' }}{{ Math.round(calibration.bias_tokens) }}
           </span>
-          <span class="cr-kpi__sub">tok / 有 usage 的轮次</span>
+          <span class="cr-kpi__sub">tok / 有 usage 轮次</span>
         </div>
         <div class="cr-kpi">
           <span class="cr-kpi__label">命中判定准确率</span>
           <span class="cr-kpi__value">{{ formatPercent(calibration.hit_accuracy) }}</span>
-          <span class="cr-kpi__sub">{{ calibration.hit_class_correct }} / {{ calibration.observed_turns }} 轮判对</span>
+          <span class="cr-kpi__sub">{{ calibration.hit_class_correct }} / {{ calibration.observed_turns }} 判对</span>
         </div>
       </div>
 
@@ -108,8 +108,8 @@ const biasWords = computed(() => {
       <section class="cr-section">
         <h3 class="cr-section__title">block 对齐</h3>
         <p v-if="calibration.suggested_block" class="good">
-          观测到的命中 token 数都对得上 {{ calibration.suggested_block }} token 的整数倍
-          （占 {{ formatPercent(calibration.suggested_block_share) }}）。可以据此设置
+          命中 token 均为 {{ calibration.suggested_block }} 的整数倍
+          （{{ formatPercent(calibration.suggested_block_share) }}）。可设
           <code>UNIT_INTERVAL_TOKENS={{ calibration.suggested_block }}</code>。
         </p>
         <div v-else class="alignment">
@@ -120,30 +120,16 @@ const biasWords = computed(() => {
             </span>
             <span class="cr-num candidate__share">{{ formatPercent(candidate.share) }}</span>
           </div>
-          <p v-if="alignment.length === 0" class="cr-muted">
-            可用命中样本还不够，推不出 block 大小。
-          </p>
+          <p v-if="alignment.length === 0" class="cr-muted">命中样本不足，推不出 block 大小。</p>
         </div>
       </section>
-
-      <section v-if="calibration.hints?.length" class="cr-section">
-        <h3 class="cr-section__title">提示</h3>
-        <ul class="hints">
-          <li v-for="hint in calibration.hints" :key="hint">{{ hint }}</li>
-        </ul>
-      </section>
-
-      <p class="cr-note">
-        预测来自本地缓存单元模型，只有 provider usage 是权威。
-        误差大时应当把预测当作「不可信」，而不是当作缓存行为本身变了。
-      </p>
     </template>
 
     <div v-else class="cr-empty">
-      <p class="cr-empty__title">还没有带 usage 的轮次</p>
+      <p class="cr-empty__title">无带 usage 的轮次</p>
       <p class="cr-empty__body">
-        校准需要 provider 返回的用量。流式 DeepSeek 请求必须带
-        <code>stream_options: {"include_usage": true}</code>，否则这一轮永远是「无 usage」。
+        校准需要 provider 用量。流式要求带
+        <code>stream_options: {"include_usage": true}</code>。
       </p>
     </div>
   </div>
@@ -211,12 +197,6 @@ const biasWords = computed(() => {
 .candidate__share {
   width: 42px;
   text-align: right;
-  color: var(--cr-text-dim);
-}
-
-.hints {
-  font-size: var(--cr-text-sm);
-  line-height: 1.9;
   color: var(--cr-text-dim);
 }
 </style>

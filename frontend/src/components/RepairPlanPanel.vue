@@ -11,18 +11,13 @@ const props = defineProps<{
 const actions = computed(() => props.plan?.plan.actions ?? []);
 const notes = computed(() => props.plan?.plan.notes ?? []);
 
-/** 被 blocked 的动作不是建议，是做不成的原因。混在选项里排就是骗人。 */
+/** blocked 的动作不是建议，单独列。 */
 const actionable = computed(() => actions.value.filter((action) => !action.blocker));
 const blocked = computed(() => actions.value.filter((action) => action.blocker));
 
-function kindLabel(kind: string): string {
-  return repairKindTerm(kind).short;
-}
-
 /**
- * 后端把 plan 级的 recoverable 封顶在本轮浪费上，单个动作的估算却是原始的。
- * 直接显示原值会出现「浪费 40 tok、可回收 40 tok、这个动作 +51 tok」这种自相矛盾，
- * 所以展示时同样封顶，并在 tooltip 里说清楚原值是多少。
+ * plan 级 recoverable 封顶在本轮浪费上，单个动作的估算却是原始值。
+ * 展示时同样封顶，原值放进 tooltip。
  */
 function actionGain(action: RepairAction): number {
   const wasted = props.plan?.plan.wasted_tokens ?? 0;
@@ -31,11 +26,11 @@ function actionGain(action: RepairAction): number {
 
 function actionGainTitle(action: RepairAction): string {
   const capped = actionGain(action);
-  if (capped === action.expected_recovered_tokens) return '该动作估算可回收的 token 数';
-  return `该动作估算 ${action.expected_recovered_tokens} tok，已按本轮浪费封顶为 ${capped} tok`;
+  if (capped === action.expected_recovered_tokens) return '估算可回收 token';
+  return `估算 ${action.expected_recovered_tokens} tok，按本轮浪费封顶为 ${capped} tok`;
 }
 
-/** 没有稳定边界时不能说成 0 token：那是「量不出来」，不是「一个都没有」。 */
+/** 无稳定边界时显示未测出，0 会被读成「前缀为空」。 */
 const stableLabel = computed(() => {
   const tokens = props.plan?.plan.stable_boundary_tokens;
   if (tokens === undefined || tokens === null) return '未测出';
@@ -54,12 +49,12 @@ function actionKey(action: RepairAction, index: number): string {
         <div class="cr-kpi">
           <span class="cr-kpi__label">本轮浪费</span>
           <span class="cr-kpi__value cr-kpi__value--warn">{{ formatTokens(plan.plan.wasted_tokens) }}</span>
-          <span class="cr-kpi__sub">占 {{ formatTokens(plan.plan.prompt_tokens) }} prompt token</span>
+          <span class="cr-kpi__sub">/ {{ formatTokens(plan.plan.prompt_tokens) }} prompt token</span>
         </div>
         <div class="cr-kpi">
           <span class="cr-kpi__label">可回收</span>
           <span class="cr-kpi__value cr-kpi__value--accent">{{ formatTokens(plan.plan.recoverable_tokens) }}</span>
-          <span class="cr-kpi__sub">取最好的单个动作，且不超过浪费</span>
+          <span class="cr-kpi__sub">最佳单动作，封顶于浪费</span>
         </div>
         <div class="cr-kpi">
           <span class="cr-kpi__label">稳定前缀</span>
@@ -70,7 +65,7 @@ function actionKey(action: RepairAction, index: number): string {
             <template v-if="plan.plan.stable_message_index >= 0">
               到 messages[{{ plan.plan.stable_message_index }}] 为止
             </template>
-            <template v-else>目前还没有稳定部分</template>
+            <template v-else>无稳定部分</template>
           </span>
         </div>
         <div class="cr-kpi">
@@ -81,7 +76,7 @@ function actionKey(action: RepairAction, index: number): string {
       </div>
 
       <section v-if="actionable.length" class="cr-section">
-        <h3 class="cr-section__title">可以做的事（最划算的在前面）</h3>
+        <h3 class="cr-section__title">可执行（收益降序）</h3>
         <div class="actions">
           <article
             v-for="(action, index) in actionable"
@@ -89,10 +84,9 @@ function actionKey(action: RepairAction, index: number): string {
             class="action"
           >
             <header class="action__head">
-              <span
-                class="cr-chip cr-chip--mono"
-                :title="`${action.kind} · ${repairKindTerm(action.kind).hint}`"
-              >{{ kindLabel(action.kind) }}</span>
+              <span class="cr-chip cr-chip--mono" :title="action.kind">
+                {{ repairKindTerm(action.kind) }}
+              </span>
               <span class="cr-chip" :class="`cr-chip--${riskTerm(action.semantic_risk).tone}`">
                 {{ riskTerm(action.semantic_risk).short }}
               </span>
@@ -105,13 +99,12 @@ function actionKey(action: RepairAction, index: number): string {
             <p class="action__summary">{{ action.summary }}</p>
             <p v-if="action.detail" class="action__detail">{{ action.detail }}</p>
             <code v-if="action.path" class="action__path">{{ action.path }}</code>
-            <p class="action__risk">{{ riskTerm(action.semantic_risk).hint }}</p>
           </article>
         </div>
       </section>
 
       <section v-if="blocked.length" class="cr-section">
-        <h3 class="cr-section__title">做不成的动作</h3>
+        <h3 class="cr-section__title">受阻</h3>
         <div class="actions">
           <article
             v-for="(action, index) in blocked"
@@ -119,11 +112,10 @@ function actionKey(action: RepairAction, index: number): string {
             class="action action--blocked"
           >
             <header class="action__head">
-              <span
-                class="cr-chip cr-chip--mono"
-                :title="`${action.kind} · ${repairKindTerm(action.kind).hint}`"
-              >{{ kindLabel(action.kind) }}</span>
-              <span class="cr-chip cr-chip--danger">暂时做不了</span>
+              <span class="cr-chip cr-chip--mono" :title="action.kind">
+                {{ repairKindTerm(action.kind) }}
+              </span>
+              <span class="cr-chip cr-chip--danger">受阻</span>
             </header>
             <p class="action__summary">{{ action.summary }}</p>
             <p class="action__blocker">{{ action.blocker }}</p>
@@ -138,18 +130,12 @@ function actionKey(action: RepairAction, index: number): string {
         </ul>
       </section>
 
-      <p class="cr-note">
-        这是一份计划，不是改写。这里列出的任何动作都不会影响已经发出去的请求——
-        真正会改请求的是打开优化器。可回收 token 是估算值，并且封顶在本轮浪费上；
-        任何会改变 prompt 的动作都单独标注了。
-      </p>
+      <p class="cr-note">只出计划，不改请求；改写走优化器。</p>
     </template>
 
     <div v-else class="cr-empty">
-      <p class="cr-empty__title">这一轮没有修复计划</p>
-      <p class="cr-empty__body">
-        要生成计划，得先存下请求体、并且拿到 provider 的 usage。
-      </p>
+      <p class="cr-empty__title">本轮无修复计划</p>
+      <p class="cr-empty__body">生成计划需要请求体与 provider usage。</p>
     </div>
   </div>
 </template>
@@ -222,11 +208,6 @@ function actionKey(action: RepairAction, index: number): string {
   background: var(--cr-bg-sunken);
   border: 1px solid var(--cr-border-subtle);
   border-radius: var(--cr-radius-xs);
-}
-
-.action__risk {
-  font-size: var(--cr-text-2xs);
-  color: var(--cr-text-faint);
 }
 
 .action__blocker {

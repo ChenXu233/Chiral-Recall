@@ -952,12 +952,6 @@
         },
         "suggested_block_share": {
           "type": "number"
-        },
-        "hints": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
         }
       }
     },

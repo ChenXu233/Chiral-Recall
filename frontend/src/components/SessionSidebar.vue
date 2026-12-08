@@ -120,7 +120,7 @@ function tone(rate: number | null): string {
           <span class="cr-chip cr-chip--mono session__model">{{ session.model }}</span>
         </div>
 
-        <!-- 命中率是这张卡片唯一要一眼读到的东西，所以给它最大的字和一根条 -->
+        <!-- 命中率是卡片的主读数 -->
         <div class="session__stats">
           <span class="session__rate cr-num" :class="`is-${tone(hitRate(session))}`">
             {{ formatPercent(hitRate(session)) }}
@@ -139,17 +139,15 @@ function tone(rate: number | null): string {
 
       <div v-if="visible.length === 0" class="cr-empty">
         <template v-if="loading">
-          <p>正在读取会话…</p>
+          <p>读取中…</p>
         </template>
         <template v-else-if="query">
           <p class="cr-empty__title">没有匹配</p>
-          <p class="cr-empty__body">“{{ query }}” 没有命中任何会话。</p>
+          <p class="cr-empty__body">无匹配「{{ query }}」。</p>
         </template>
         <template v-else>
           <p class="cr-empty__title">还没有会话</p>
-          <p class="cr-empty__body">
-            把客户端的 base_url 指向本代理，发一次请求，这里就会出现第一轮记录。
-          </p>
+          <p class="cr-empty__body">把客户端 base_url 指向本代理并请求一次。</p>
         </template>
       </div>
 
@@ -159,7 +157,7 @@ function tone(rate: number | null): string {
         :disabled="loadingMore"
         @click="emit('loadMore')"
       >
-        {{ loadingMore ? '加载中…' : `加载更多（还有 ${total - sessions.length} 个）` }}
+        {{ loadingMore ? '加载中…' : `加载更多（剩 ${total - sessions.length}）` }}
       </button>
     </div>
   </aside>
