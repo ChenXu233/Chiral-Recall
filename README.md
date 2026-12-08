@@ -20,7 +20,7 @@ Chiral-Recall 是一个 LLM API 反向代理，专门诊断 **prompt 前缀缓�
 
 缓存前缀是同一回事。内容看着没变，可只要在某个位置岔开一步，后面整段就再也复用不了；能复用的只有岔开之前那一段，那就是 **Recall**。所以项目叫 Chiral-Recall：手性的那部分，和找回来的那部分。
 
-没有底色，没有渐变。中心原子跟主题文字色走，四个取代基用 `frontend/src/styles/tokens.css` 里的品牌色——蓝 `#2f6bff`、紫 `#6d3fe0`、青 `#47bfff`、琥珀 `#f59e0b`。全套在 [docs/logo/](docs/logo/README.md)：主标记、单色（`currentColor`）、亮 / 暗横版、尺寸阶梯预览。
+没有底色，没有渐变。中心原子跟主题文字色走，四个取代基用 `frontend/src/styles/tokens.css` 里的品牌色——蓝 `#2f6bff`、紫 `#6d3fe0`、青 `#47bfff`、琥珀 `#f59e0b`。全套在 `docs/logo/`：主标记、单色（`currentColor`）、亮 / 暗横版，[尺寸阶梯预览](docs/logo/logo-preview.png)。
 
 ---
 
