@@ -54,40 +54,50 @@ const visible = computed(() => {
 });
 
 function shortId(id: string): string {
-  return id.length > 22 ? `${id.slice(0, 22)}…` : id;
+  return id.length > 20 ? `${id.slice(0, 20)}…` : id;
 }
 
 function tone(rate: number | null): string {
-  if (rate === null) return 'unknown';
+  if (rate === null) return 'faint';
   if (rate >= 0.7) return 'ok';
   if (rate >= 0.3) return 'warn';
-  return 'bad';
+  return 'danger';
 }
 </script>
 
 <template>
   <aside class="sidebar">
     <div class="sidebar__head">
-      <label class="cr-sr-only" for="session-search">搜索会话</label>
-      <input
-        id="session-search"
-        v-model="query"
-        class="cr-input"
-        type="search"
-        placeholder="搜索会话 / provider / 模型"
-        autocomplete="off"
-      />
-      <div class="sort" role="group" aria-label="排序方式">
-        <button
-          v-for="option in sortOptions"
-          :key="option.key"
-          class="sort__btn"
-          :class="{ 'is-active': sort === option.key }"
-          @click="sort = option.key"
-        >
-          {{ option.label }}
-        </button>
-        <span class="sort__count cr-num">{{ visible.length }}<template v-if="total > sessions.length">/{{ total }}</template></span>
+      <div class="search">
+        <svg class="search__icon" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" />
+          <path d="M10.6 10.6 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+        <label class="cr-sr-only" for="session-search">搜索会话</label>
+        <input
+          id="session-search"
+          v-model="query"
+          class="cr-input search__input"
+          type="search"
+          placeholder="搜索会话 / provider / 模型"
+          autocomplete="off"
+        />
+      </div>
+      <div class="sidebar__controls">
+        <div class="cr-segmented" role="group" aria-label="排序方式">
+          <button
+            v-for="option in sortOptions"
+            :key="option.key"
+            class="cr-segmented__btn"
+            :class="{ 'is-active': sort === option.key }"
+            @click="sort = option.key"
+          >
+            {{ option.label }}
+          </button>
+        </div>
+        <span class="sidebar__count cr-num">
+          {{ visible.length }}<template v-if="total > sessions.length">/{{ total }}</template>
+        </span>
       </div>
     </div>
 
@@ -107,21 +117,24 @@ function tone(rate: number | null): string {
 
         <div class="session__meta">
           <span class="cr-chip cr-chip--accent">{{ session.provider }}</span>
-          <span class="cr-chip cr-chip--mono">{{ session.model }}</span>
+          <span class="cr-chip cr-chip--mono session__model">{{ session.model }}</span>
         </div>
 
+        <!-- 命中率是这张卡片唯一要一眼读到的东西，所以给它最大的字和一根条 -->
         <div class="session__stats">
           <span class="session__rate cr-num" :class="`is-${tone(hitRate(session))}`">
             {{ formatPercent(hitRate(session)) }}
           </span>
-          <span class="session__detail cr-num">
-            {{ session.turn_count }} 轮 · {{ formatTokens(session.cached_input_tokens) }}/{{ formatTokens(session.input_tokens) }} tok
+          <span class="session__detail">
+            <span class="cr-num">{{ session.turn_count }}</span> 轮
+            <span class="session__sep">·</span>
+            <span class="cr-num">{{ formatTokens(session.cached_input_tokens) }}</span>/<span class="cr-num">{{ formatTokens(session.input_tokens) }}</span> tok
           </span>
         </div>
 
-        <div class="session__bar" :class="`is-${tone(hitRate(session))}`">
+        <span class="cr-bar cr-bar--thin session__bar" :class="`is-${tone(hitRate(session))}`">
           <span :style="{ width: `${Math.round((hitRate(session) ?? 0) * 100)}%` }"></span>
-        </div>
+        </span>
       </button>
 
       <div v-if="visible.length === 0" class="cr-empty">
@@ -170,35 +183,33 @@ function tone(rate: number | null): string {
   border-bottom: 1px solid var(--cr-border);
 }
 
-.sort {
+.search {
+  position: relative;
+}
+
+.search__icon {
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  width: 14px;
+  height: 14px;
+  color: var(--cr-text-faint);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.search__input {
+  padding-left: 30px;
+}
+
+.sidebar__controls {
   display: flex;
   align-items: center;
-  gap: 2px;
+  justify-content: space-between;
+  gap: var(--cr-space-2);
 }
 
-.sort__btn {
-  padding: 3px 8px;
-  font-size: var(--cr-text-xs);
-  font-weight: 600;
-  color: var(--cr-text-faint);
-  background: transparent;
-  border: none;
-  border-radius: var(--cr-radius-pill);
-  cursor: pointer;
-}
-
-.sort__btn:hover {
-  color: var(--cr-text);
-  background: var(--cr-bg-hover);
-}
-
-.sort__btn.is-active {
-  color: var(--cr-accent);
-  background: var(--cr-accent-soft);
-}
-
-.sort__count {
-  margin-left: auto;
+.sidebar__count {
   font-size: var(--cr-text-xs);
   color: var(--cr-text-faint);
 }
@@ -208,20 +219,24 @@ function tone(rate: number | null): string {
   display: flex;
   flex-direction: column;
   gap: var(--cr-space-2);
-  padding: var(--cr-space-2) var(--cr-space-3) var(--cr-space-3);
+  padding: var(--cr-space-3);
 }
 
 .session {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   width: 100%;
-  padding: 10px 11px;
+  padding: 11px 12px 12px;
   text-align: left;
   color: inherit;
   background: var(--cr-bg-raised);
   border: 1px solid var(--cr-border);
   border-radius: var(--cr-radius-md);
   cursor: pointer;
-  transition: border-color var(--cr-dur-fast), background var(--cr-dur-fast),
-    box-shadow var(--cr-dur-fast);
+  transition: border-color var(--cr-dur-fast) var(--cr-ease),
+    background var(--cr-dur-fast) var(--cr-ease),
+    box-shadow var(--cr-dur-fast) var(--cr-ease);
 }
 
 .session:hover {
@@ -229,10 +244,21 @@ function tone(rate: number | null): string {
   border-color: var(--cr-border-strong);
 }
 
+/* 选中态用左侧一条强调线 + 极淡的底，不用整块蓝底把内容压掉 */
 .session.is-selected {
   background: var(--cr-accent-soft);
   border-color: var(--cr-accent-border);
-  box-shadow: var(--cr-shadow-sm);
+}
+
+.session.is-selected::before {
+  content: "";
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: -1px;
+  width: 3px;
+  background: var(--cr-accent);
+  border-radius: 0 var(--cr-radius-pill) var(--cr-radius-pill) 0;
 }
 
 .session__top {
@@ -243,8 +269,9 @@ function tone(rate: number | null): string {
 }
 
 .session__id {
-  font-size: var(--cr-text-sm);
+  font-size: var(--cr-text-xs);
   font-weight: 600;
+  color: var(--cr-text-dim);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -258,20 +285,26 @@ function tone(rate: number | null): string {
 
 .session__meta {
   display: flex;
-  gap: var(--cr-space-1);
-  margin: 6px 0 7px;
+  gap: 5px;
+  margin: 7px 0 9px;
+  min-width: 0;
+}
+
+.session__model {
   min-width: 0;
 }
 
 .session__stats {
   display: flex;
   align-items: baseline;
+  justify-content: space-between;
   gap: var(--cr-space-2);
 }
 
 .session__rate {
-  font-size: var(--cr-text-md);
+  font-size: var(--cr-text-lg);
   font-weight: 700;
+  letter-spacing: -0.03em;
 }
 
 .session__rate.is-ok {
@@ -282,51 +315,27 @@ function tone(rate: number | null): string {
   color: var(--cr-warn);
 }
 
-.session__rate.is-bad {
+.session__rate.is-danger {
   color: var(--cr-danger);
 }
 
-.session__rate.is-unknown {
+.session__rate.is-faint {
   color: var(--cr-text-faint);
 }
 
 .session__detail {
   font-size: var(--cr-text-2xs);
   color: var(--cr-text-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.session__sep {
+  margin: 0 3px;
+  color: var(--cr-text-faint);
+}
+
 .session__bar {
-  height: 3px;
-  margin-top: 7px;
-  overflow: hidden;
-  background: var(--cr-bg-sunken);
-  border-radius: var(--cr-radius-pill);
-}
-
-.session__bar span {
-  display: block;
-  height: 100%;
-  border-radius: var(--cr-radius-pill);
-  transition: width var(--cr-dur-base) ease;
-}
-
-.session__bar.is-ok span {
-  background: var(--cr-ok);
-}
-
-.session__bar.is-warn span {
-  background: var(--cr-warn);
-}
-
-.session__bar.is-bad span {
-  background: var(--cr-danger);
-}
-
-.session__bar.is-unknown span {
-  background: var(--cr-border-strong);
+  margin-top: 8px;
 }
 
 .load-more {
@@ -358,7 +367,7 @@ function tone(rate: number | null): string {
 @media (max-width: 960px) {
   .sidebar {
     height: auto;
-    max-height: 172px;
+    max-height: 178px;
     border-right: none;
     border-bottom: 1px solid var(--cr-border);
   }
@@ -371,7 +380,7 @@ function tone(rate: number | null): string {
   .sidebar__list {
     flex: 0 0 auto;
     flex-direction: row;
-    align-items: flex-start;
+    align-items: stretch;
     gap: var(--cr-space-2);
     padding: var(--cr-space-2) var(--cr-space-3) var(--cr-space-3);
     overflow-x: auto;
@@ -379,8 +388,8 @@ function tone(rate: number | null): string {
   }
 
   .session {
-    flex: 0 0 220px;
-    width: 220px;
+    flex: 0 0 224px;
+    width: 224px;
   }
 
   .sidebar__list .cr-empty,

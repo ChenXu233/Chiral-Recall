@@ -22,6 +22,10 @@ function cachedRatio(turn: Turn): number {
   return input > 0 ? Math.min(1, cached / input) : 0;
 }
 
+function hasUsage(turn: Turn): boolean {
+  return (turn.token_usage?.input_tokens ?? 0) > 0;
+}
+
 function tooltip(turn: Turn): string {
   const lines = [
     `#${turn.turn_number} · ${hitVerdict(turn).short}`,
@@ -74,18 +78,23 @@ function toneClass(tone: string): string {
         </span>
       </div>
 
+      <!-- 「实际」是事实，「预测」是本地估算：两者分开放，不混成一行让人误以为同源 -->
       <div class="turn__tokens">
-        <span class="cr-num">
-          实际 {{ formatTokens(turn.token_usage?.cached_input_tokens) }}/{{ formatTokens(turn.token_usage?.input_tokens) }}
+        <span class="turn__actual">
+          实际 <b class="cr-num">{{ formatTokens(turn.token_usage?.cached_input_tokens) }}</b>
+          <span class="cr-faint">/</span>
+          <span class="cr-num">{{ formatTokens(turn.token_usage?.input_tokens) }}</span>
         </span>
-        <span v-if="turn.predicted_hit_tokens" class="turn__pred cr-num" title="本地缓存单元模型预测的命中 token；实际以 usage 为准">
-          预测 {{ formatTokens(turn.predicted_hit_tokens) }}
-        </span>
+        <span
+          v-if="turn.predicted_hit_tokens"
+          class="turn__pred cr-num"
+          title="本地缓存单元模型预测的命中 token；实际以 usage 为准"
+        >预测 {{ formatTokens(turn.predicted_hit_tokens) }}</span>
       </div>
 
-      <div class="turn__bar">
+      <span v-if="hasUsage(turn)" class="cr-bar cr-bar--thin turn__bar" :class="toneClass(hitVerdict(turn).tone)">
         <span :style="{ width: `${Math.round(cachedRatio(turn) * 100)}%` }"></span>
-      </div>
+      </span>
     </button>
 
     <div v-if="turns.length === 0" class="cr-empty">
@@ -100,20 +109,23 @@ function toneClass(tone: string): string {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: var(--cr-space-2) var(--cr-space-3) var(--cr-space-3);
+  padding: var(--cr-space-3);
 }
 
 .turn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   width: 100%;
-  padding: 8px 10px;
+  padding: 9px 11px 10px;
   text-align: left;
   color: inherit;
   background: var(--cr-bg-raised);
   border: 1px solid var(--cr-border);
-  border-left: 3px solid transparent;
-  border-radius: var(--cr-radius-sm);
+  border-radius: var(--cr-radius-md);
   cursor: pointer;
-  transition: background var(--cr-dur-fast), border-color var(--cr-dur-fast);
+  transition: background var(--cr-dur-fast) var(--cr-ease),
+    border-color var(--cr-dur-fast) var(--cr-ease);
 }
 
 .turn:hover {
@@ -124,26 +136,37 @@ function toneClass(tone: string): string {
 .turn.is-selected {
   background: var(--cr-accent-soft);
   border-color: var(--cr-accent-border);
-  border-left-color: var(--cr-accent);
+}
+
+.turn.is-selected::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  bottom: 9px;
+  left: -1px;
+  width: 3px;
+  background: var(--cr-accent);
+  border-radius: 0 var(--cr-radius-pill) var(--cr-radius-pill) 0;
 }
 
 .turn__head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
 }
 
 .turn__num {
-  font-size: var(--cr-text-sm);
+  font-size: var(--cr-text-md);
   font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 .turn__verdict {
-  padding: 1px 6px;
+  padding: 1px 7px;
   font-size: var(--cr-text-2xs);
   font-weight: 700;
-  border-radius: var(--cr-radius-xs);
+  border-radius: var(--cr-radius-pill);
   border: 1px solid transparent;
   white-space: nowrap;
 }
@@ -186,7 +209,7 @@ function toneClass(tone: string): string {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 5px;
+  margin-top: 7px;
   min-width: 0;
 }
 
@@ -214,6 +237,10 @@ function toneClass(tone: string): string {
   border-color: var(--cr-violet-border);
 }
 
+.turn__cause .cr-chip.is-neutral {
+  color: var(--cr-text-dim);
+}
+
 .turn__cause-hint {
   font-size: var(--cr-text-2xs);
   color: var(--cr-text-dim);
@@ -227,44 +254,42 @@ function toneClass(tone: string): string {
   align-items: baseline;
   justify-content: space-between;
   gap: var(--cr-space-2);
-  margin-top: 5px;
+  margin-top: 8px;
   font-size: var(--cr-text-2xs);
   color: var(--cr-text-faint);
 }
 
+.turn__actual b {
+  font-weight: 700;
+  color: var(--cr-text);
+}
+
 .turn__pred {
-  color: var(--cr-warn);
+  color: var(--cr-text-dim);
 }
 
 .turn__bar {
-  height: 2px;
-  margin-top: 6px;
-  overflow: hidden;
-  background: var(--cr-bg-sunken);
-  border-radius: var(--cr-radius-pill);
+  margin-top: 7px;
 }
 
-.turn__bar span {
-  display: block;
-  height: 100%;
-  background: linear-gradient(90deg, var(--cr-accent), var(--cr-ok));
-  border-radius: var(--cr-radius-pill);
+.turn__bar.is-neutral > span {
+  background: var(--cr-border-strong);
 }
 
 @media (max-width: 960px) {
   .turn-list {
     flex: 0 0 auto;
     flex-direction: row;
-    align-items: flex-start;
-    max-height: 190px;
+    align-items: stretch;
+    max-height: 196px;
     padding: var(--cr-space-2) var(--cr-space-3) var(--cr-space-3);
     overflow-x: auto;
     overflow-y: hidden;
   }
 
   .turn {
-    flex: 0 0 210px;
-    width: 210px;
+    flex: 0 0 216px;
+    width: 216px;
   }
 
   .turn-list .cr-empty {
