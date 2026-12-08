@@ -1,9 +1,8 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://cnb.cool/ChenXu233/Chiral-Recall/-/git/raw/master/docs/logo/logo-lockup-dark.svg">
-    <img src="docs/logo/logo-lockup.svg" width="340" alt="Chiral-Recall">
-  </picture>
+  <img src="docs/logo/logo-mark.svg" width="88" alt="Chiral-Recall">
 </p>
+
+<h1 align="center">Chiral-Recall</h1>
 
 <p align="center"><b>让每一次前缀缓存未命中都说得清。</b></p>
 
@@ -17,18 +16,11 @@ Chiral-Recall 是一个 LLM API 反向代理，专门诊断 **prompt 前缀缓�
 
 ## 名字与标记
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://cnb.cool/ChenXu233/Chiral-Recall/-/git/raw/master/docs/logo/logo-mark-dark.svg">
-    <img src="docs/logo/logo-mark.svg" width="96" alt="Chiral-Recall 标记">
-  </picture>
-</p>
-
-标记画的就是一个**手性中心**：中间一个原子，四个取代基互不相同——两根实线键，一根实心楔形键（朝向观察者），一根虚楔形键（背向观察者）。这是化学里画手性分子的标准画法，也是 chiral 的字面意思：镜像过来对不上。
+上面的标记画的是一个**手性中心**：中间一个原子，四个取代基互不相同——两根实线键，一根实心楔形键（朝向观察者），一根虚楔形键（背向观察者）。这是化学里画手性分子的标准画法，也是 chiral 的字面意思：镜像过来对不上。
 
 缓存前缀是同一回事。内容看着没变，可只要在某个位置岔开一步，后面整段就再也复用不了；能复用的只有岔开之前那一段，那就是 **Recall**。所以项目叫 Chiral-Recall：手性的那部分，和找回来的那部分。
 
-没有底色，没有渐变。中心原子跟主题文字色走，四个取代基用 `frontend/src/styles/tokens.css` 里的品牌色——蓝 `#2f6bff`、紫 `#6d3fe0`、青 `#47bfff`、琥珀 `#f59e0b`。全套在 [docs/logo/](docs/logo/)：主标记、单色（`currentColor`）、亮 / 暗横版、尺寸阶梯预览。
+没有底色，没有渐变。中心原子跟主题文字色走，四个取代基用 `frontend/src/styles/tokens.css` 里的品牌色——蓝 `#2f6bff`、紫 `#6d3fe0`、青 `#47bfff`、琥珀 `#f59e0b`。全套在 [docs/logo/](docs/logo/README.md)：主标记、单色（`currentColor`）、亮 / 暗横版、尺寸阶梯预览。
 
 ---
 
