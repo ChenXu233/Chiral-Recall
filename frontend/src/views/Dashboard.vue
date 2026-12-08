@@ -237,8 +237,11 @@ async function openTurn(turnNumber: number): Promise<void> {
     <header class="topbar">
       <div class="topbar__brand">
         <span class="topbar__logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M4 7h9M4 12h16M4 17h9" />
+          <!-- 与 docs/logo/logo-mark.svg 同一套路径：外弧=已缓存前缀，内弧=本次重建，点=首次分歧 -->
+          <svg viewBox="0 0 24 24" fill="none" stroke-linecap="round">
+            <path d="M17.97 5.81A8.6 8.6 0 1 0 17.97 18.19" stroke="currentColor" stroke-width="2.6" />
+            <path d="M13.61 8.01A4.3 4.3 0 1 0 13.61 15.99" stroke="currentColor" stroke-width="2.3" opacity="0.72" />
+            <circle cx="20.7" cy="12" r="1.7" fill="currentColor" stroke="none" />
           </svg>
         </span>
         <div class="topbar__titles">
