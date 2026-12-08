@@ -61,9 +61,11 @@ function toneClass(tone: string): string {
       </div>
 
       <div class="turn__cause">
-        <span class="cr-chip cr-chip--mono" :class="toneClass(causeTerm(turn.cache_reason).tone)">
-          {{ turn.cache_reason ?? 'no cause' }}
-        </span>
+        <span
+          class="cr-chip cr-chip--mono"
+          :class="toneClass(causeTerm(turn.cache_reason).tone)"
+          :title="turn.cache_reason ?? undefined"
+        >{{ causeTerm(turn.cache_reason).short }}</span>
       </div>
 
       <!-- 实际来自 usage，预测来自本地模型：分开摆，不并成一行 -->

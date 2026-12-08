@@ -40,10 +40,9 @@ function share(wasted: number, total: number): number | null {
         <tbody>
           <tr v-for="bucket in summary.buckets" :key="bucket.reason + '|' + (bucket.prompt_kind || '')">
             <td>
-              <div class="cell-cause">
-                <span class="cr-chip cr-chip--mono">{{ bucket.reason }}</span>
-                <span class="cell-cause__label">{{ causeTerm(bucket.reason).short }}</span>
-              </div>
+              <span class="cr-chip cr-chip--mono" :title="bucket.reason">
+                {{ causeTerm(bucket.reason).short }}
+              </span>
             </td>
             <td>
               <span v-if="bucket.prompt_kind" class="cr-chip cr-chip--mono">
@@ -108,17 +107,6 @@ function share(wasted: number, total: number): number | null {
 .num {
   text-align: right;
   white-space: nowrap;
-}
-
-.cell-cause {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.cell-cause__label {
-  font-size: var(--cr-text-xs);
-  color: var(--cr-text-dim);
 }
 
 .share {
