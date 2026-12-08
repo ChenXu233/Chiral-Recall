@@ -8,9 +8,9 @@ defineProps<{
 }>();
 
 const EXPLAIN: Record<string, string> = {
-  append_only: '上一轮 prompt 是本轮前缀，本应命中上一轮单元；未命中则在 provider 侧。',
+  append_only: '上一轮 prompt 是本轮前缀，本应命中；未命中则在 provider 侧。',
   identical: '逐字节相同；未命中只能是 TTL 到期、未落盘或路由换节点。',
-  http_only: '模型可见的 prompt 相同，仅顶层 JSON 布局不同，不是缓存键。',
+  http_only: '模型可见 prompt 相同，仅顶层 JSON 布局不同，不是缓存键。',
   suffix_changed: '变化在末尾，前缀仍可复用。',
   mid_history_changed: '变化在历史消息中段，其后全部失效。',
   system_changed: 'system 消息被改写，整个前缀失效。',
