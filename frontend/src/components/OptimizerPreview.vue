@@ -48,10 +48,7 @@ async function preview(next: 's1' | 's2'): Promise<void> {
   <div class="optimizer">
     <section class="intro">
       <h3 class="intro__title">优化器预览</h3>
-      <p class="intro__body">
-        只试算，不发上游请求。S1 重排工具顺序；S2 保留 baseline 前缀、变化追加到尾部，
-        <strong>会改变模型输入</strong>。
-      </p>
+      <p class="intro__body">只试算，不发上游请求。<strong>S2 会改变模型输入。</strong></p>
     </section>
 
     <div class="controls">
@@ -96,10 +93,6 @@ async function preview(next: 's1' | 's2'): Promise<void> {
           改写后 prompt：{{ result.prompt_diff.kind }}
         </span>
       </div>
-
-      <p v-if="result.preview.applied && mode === 's2'" class="line is-danger">
-        S2 会改变模型输入，确认下方字节 diff 后再启用。
-      </p>
 
       <div v-if="result.byte_diff" class="diff-wrap">
         <DiffViewer :diff="result.byte_diff" :loading="false" />
