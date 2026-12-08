@@ -1169,5 +1169,29 @@ async function openTurn(turnNumber: number): Promise<void> {
   .facts {
     gap: var(--cr-space-3) var(--cr-space-4);
   }
+
+  /*
+   * 窄屏下标签和轮次导航抢同一条 420px：标签被挤到只剩「概览 / 成因」。
+   * 改成上下两行——标签独占一行可横向滚，轮次导航单独一行。
+   */
+  .tabs {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 0;
+  }
+
+  .tabs__list {
+    flex: 1 1 100%;
+    order: 2;
+    padding: 0 var(--cr-space-2);
+    border-top: 1px solid var(--cr-border-subtle);
+  }
+
+  .tabs__nav {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    margin-left: 0;
+    padding: 4px var(--cr-space-3);
+  }
 }
 </style>
