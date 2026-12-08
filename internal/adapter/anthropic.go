@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
@@ -59,6 +60,8 @@ func decodeAnthropic(raw []byte) (*types.Request, error) {
 			req.Stream = stream
 		}
 	}
+
+	req.KeyOrder = orderedKeys
 
 	// Params: everything NOT in the known set, in order
 	knownKeys := map[string]bool{
@@ -136,23 +139,12 @@ func decodeAnthropicTools(raw []byte) ([]types.Tool, error) {
 }
 
 func encodeAnthropic(req *types.Request) ([]byte, error) {
-	var buf bytes.Buffer
-	buf.WriteByte('{')
-
-	// model
-	writeJSONString(&buf, "model", req.Model, false)
-
-	// system — top-level field
-	if req.System != "" {
-		buf.WriteByte(',')
-		writeJSONKey(&buf, "system")
-		buf.WriteByte(':')
-		buf.WriteByte('"')
-		buf.WriteString(escapeJSONString(req.System))
-		buf.WriteByte('"')
+	fields := map[string][]byte{
+		"model": []byte(strconv.Quote(req.Model)),
 	}
-
-	// messages
+	if req.System != "" {
+		fields["system"] = []byte(strconv.Quote(req.System))
+	}
 	msgs := make([]interface{}, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		if len(m.Raw) > 0 {
@@ -164,31 +156,25 @@ func encodeAnthropic(req *types.Request) ([]byte, error) {
 			"content": m.Content,
 		})
 	}
-	buf.WriteString(",\"messages\":")
 	msgsRaw, err := marshalJSON(msgs)
 	if err != nil {
 		return nil, err
 	}
-	buf.Write(msgsRaw)
-
-	// tools
+	fields["messages"] = msgsRaw
 	if len(req.Tools) > 0 {
 		toolsRaw, err := encodeAnthropicTools(req.Tools)
 		if err != nil {
 			return nil, err
 		}
-		buf.WriteString(",\"tools\":")
-		buf.Write(toolsRaw)
+		fields["tools"] = toolsRaw
 	}
-
-	// params
 	for _, p := range req.Params {
-		buf.WriteByte(',')
-		writeJSONKey(&buf, p.Key)
-		buf.WriteByte(':')
-		buf.Write(p.Value)
+		fields[p.Key] = p.Value
 	}
 
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	writeFields(&buf, fields, req.KeyOrder, []string{"model", "system", "messages", "tools"})
 	buf.WriteByte('}')
 	return reindent(buf.Bytes(), req.Raw), nil
 }
@@ -204,6 +190,11 @@ func encodeAnthropicTools(tools []types.Tool) ([]byte, error) {
 		}
 		if raw := anthropicToolRawIfUnchanged(t); raw != nil {
 			buf.Write(raw)
+			continue
+		}
+		if t.Name == "" && len(t.Raw) > 0 {
+			// Shape not understood; keep it rather than emit an empty tool.
+			buf.Write(t.Raw)
 			continue
 		}
 		encoded, err := marshalJSON(map[string]interface{}{

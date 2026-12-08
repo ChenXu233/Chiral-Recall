@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/types"
 )
@@ -56,6 +57,8 @@ func decodeOpenai(raw []byte) (*types.Request, error) {
 			req.Stream = stream
 		}
 	}
+
+	req.KeyOrder = orderedKeys
 
 	// Params: everything NOT in the known set, in order
 	knownKeys := map[string]bool{
@@ -153,45 +156,31 @@ func decodeOpenaiTools(raw []byte) ([]types.Tool, error) {
 }
 
 func encodeOpenai(req *types.Request) ([]byte, error) {
-	var buf bytes.Buffer
-	buf.WriteByte('{')
-
-	// model
-	writeJSONString(&buf, "model", req.Model, false)
-
-	// messages
-	msgs := encodeOpenaiMessages(req)
-	buf.WriteString(",\"messages\":")
-	msgsRaw, err := marshalJSON(msgs)
+	fields := map[string][]byte{
+		"model": []byte(strconv.Quote(req.Model)),
+	}
+	msgs, err := marshalJSON(encodeOpenaiMessages(req))
 	if err != nil {
 		return nil, err
 	}
-	buf.Write(msgsRaw)
-
-	// tools
+	fields["messages"] = msgs
 	if len(req.Tools) > 0 {
-		toolsRaw, err := encodeOpenaiTools(req.Tools)
+		tools, err := encodeOpenaiTools(req.Tools)
 		if err != nil {
 			return nil, err
 		}
-		buf.WriteString(",\"tools\":")
-		buf.Write(toolsRaw)
+		fields["tools"] = tools
 	}
-
-	// tool_choice
 	if req.ToolChoice != nil {
-		buf.WriteString(",\"tool_choice\":")
-		buf.Write(req.ToolChoice)
+		fields["tool_choice"] = req.ToolChoice
 	}
-
-	// params
 	for _, p := range req.Params {
-		buf.WriteByte(',')
-		writeJSONKey(&buf, p.Key)
-		buf.WriteByte(':')
-		buf.Write(p.Value)
+		fields[p.Key] = p.Value
 	}
 
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	writeFields(&buf, fields, req.KeyOrder, []string{"model", "messages", "tools", "tool_choice"})
 	buf.WriteByte('}')
 	return reindent(buf.Bytes(), req.Raw), nil
 }

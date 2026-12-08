@@ -202,6 +202,35 @@ func indentUnit(original []byte) string {
 	return ""
 }
 
+// writeFields writes JSON object members in the order the request arrived with,
+// then any known field the original body did not contain. Reordering top-level
+// keys changes every byte after the first moved key, so the order is part of
+// the body, not a cosmetic detail.
+func writeFields(buf *bytes.Buffer, fields map[string][]byte, keyOrder []string, fallback []string) {
+	written := make(map[string]bool, len(fields))
+	first := true
+	emit := func(key string) {
+		value, ok := fields[key]
+		if !ok || written[key] {
+			return
+		}
+		if !first {
+			buf.WriteByte(',')
+		}
+		first = false
+		written[key] = true
+		writeJSONKey(buf, key)
+		buf.WriteByte(':')
+		buf.Write(value)
+	}
+	for _, key := range keyOrder {
+		emit(key)
+	}
+	for _, key := range fallback {
+		emit(key)
+	}
+}
+
 // joinSystemParts joins multiple system message content parts with newlines.
 func joinSystemParts(parts []string) string {
 	return strings.Join(parts, "\n")

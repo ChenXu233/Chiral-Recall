@@ -765,3 +765,37 @@ func TestEncodeKeepsCompactLayout(t *testing.T) {
 		t.Fatalf("compact layout not preserved: %s", encoded)
 	}
 }
+
+// Top-level key order is part of the body: reordering it truncates the cache
+// prefix at the first moved key, so encode must follow the order it decoded.
+func TestEncodeKeepsKeyOrder(t *testing.T) {
+	raw := `{"stream":false,"system":"s","messages":[{"role":"user","content":"hi"}],"model":"m"}`
+	req, err := Decode("openai", []byte(raw))
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+	encoded, err := Encode(req)
+	if err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+	if string(encoded) != raw {
+		t.Fatalf("key order not preserved:\nwant %s\ngot  %s", raw, encoded)
+	}
+}
+
+// Namespaced tools are the shape Anthropic actually receives; make sure they
+// round-trip too.
+func TestAnthropicEncodeKeepsLayoutAndOrder(t *testing.T) {
+	raw := `{"system":"s","tools":[{"name":"grep","description":"a & b","input_schema":{"type":"object"}}],"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":16}`
+	req, err := Decode("anthropic", []byte(raw))
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+	encoded, err := Encode(req)
+	if err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+	if string(encoded) != raw {
+		t.Fatalf("anthropic round trip changed bytes:\nwant %s\ngot  %s", raw, encoded)
+	}
+}
