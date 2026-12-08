@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { RepairAction, RepairPlanResponse } from '../types';
-import { repairKindTerm, riskTerm } from '../lib/labels';
+import { confidenceTerm, repairKindTerm, riskTerm } from '../lib/labels';
 import { formatTokens } from '../lib/format';
 
 const props = defineProps<{
@@ -76,7 +76,7 @@ function actionKey(action: RepairAction, index: number): string {
         <div class="cr-kpi">
           <span class="cr-kpi__label">缓存家族</span>
           <span class="cr-kpi__value repair__family">{{ plan.plan.family }}</span>
-          <span class="cr-kpi__sub">{{ plan.inferred.confidence }} 置信度</span>
+          <span class="cr-kpi__sub">置信度：{{ confidenceTerm(plan.inferred.confidence).short }}</span>
         </div>
       </div>
 
@@ -156,7 +156,7 @@ function actionKey(action: RepairAction, index: number): string {
 
 <style scoped>
 .repair {
-  padding: var(--cr-space-4);
+  padding: var(--cr-space-5);
 }
 
 .repair__unknown {
@@ -204,8 +204,9 @@ function actionKey(action: RepairAction, index: number): string {
 }
 
 .action__summary {
-  font-size: var(--cr-text-sm);
-  line-height: 1.65;
+  font-size: var(--cr-text-base);
+  font-weight: 600;
+  line-height: 1.55;
 }
 
 .action__detail {

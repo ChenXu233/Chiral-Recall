@@ -1,12 +1,23 @@
 /* ==========================================================================
    base.css — 重置、排版、以及跨组件复用的原子类
    组件自己的 <style scoped> 只写布局，颜色一律通过 var(--cr-*) 取。
+
+   原子类清单（组件里只用这些，别再各写一份）：
+     .cr-btn / .cr-input / .cr-chip / .cr-card / .cr-kpi / .cr-table
+     .cr-section / .cr-empty / .cr-note / .cr-code / .cr-bar / .cr-dot
+     .cr-segmented / .cr-kv
    ========================================================================== */
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: var(--cr-scrollbar) transparent;
 }
 
 html,
@@ -21,9 +32,10 @@ body {
   color: var(--cr-text);
   font-family: var(--cr-font-sans);
   font-size: var(--cr-text-md);
-  line-height: 1.5;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  font-variant-numeric: tabular-nums;
 }
 
 h1,
@@ -33,7 +45,9 @@ h4,
 p,
 ul,
 ol,
-figure {
+figure,
+dl,
+dd {
   margin: 0;
 }
 
@@ -97,7 +111,8 @@ kbd {
 }
 
 /* ---- 工具类 ---- */
-.cr-mono {
+.cr-mono,
+.cr-num {
   font-family: var(--cr-font-mono);
   font-variant-numeric: tabular-nums;
 }
@@ -108,11 +123,6 @@ kbd {
 
 .cr-faint {
   color: var(--cr-text-faint);
-}
-
-.cr-num {
-  font-family: var(--cr-font-mono);
-  font-variant-numeric: tabular-nums;
 }
 
 .cr-sr-only {
@@ -138,16 +148,20 @@ kbd {
   align-items: center;
   justify-content: center;
   gap: var(--cr-space-1);
-  padding: 6px 12px;
+  padding: 7px 13px;
   font-size: var(--cr-text-sm);
   font-weight: 600;
+  line-height: 1.2;
   color: var(--cr-text);
   background: var(--cr-bg-raised);
   border: 1px solid var(--cr-border);
   border-radius: var(--cr-radius-sm);
   cursor: pointer;
-  transition: background var(--cr-dur-fast), border-color var(--cr-dur-fast),
-    color var(--cr-dur-fast);
+  white-space: nowrap;
+  transition: background var(--cr-dur-fast) var(--cr-ease),
+    border-color var(--cr-dur-fast) var(--cr-ease),
+    color var(--cr-dur-fast) var(--cr-ease),
+    box-shadow var(--cr-dur-fast) var(--cr-ease);
 }
 
 .cr-btn:hover:not(:disabled) {
@@ -160,7 +174,7 @@ kbd {
 }
 
 .cr-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
@@ -168,6 +182,7 @@ kbd {
   color: var(--cr-on-accent);
   background: var(--cr-accent);
   border-color: transparent;
+  box-shadow: var(--cr-shadow-sm);
 }
 
 .cr-btn--primary:hover:not(:disabled) {
@@ -176,26 +191,26 @@ kbd {
 }
 
 .cr-btn--ghost {
+  color: var(--cr-text-dim);
   background: transparent;
   border-color: transparent;
-  color: var(--cr-text-dim);
 }
 
 .cr-btn--ghost:hover:not(:disabled) {
-  background: var(--cr-bg-hover);
   color: var(--cr-text);
+  background: var(--cr-bg-hover);
   border-color: transparent;
 }
 
 .cr-btn--sm {
-  padding: 4px 9px;
+  padding: 5px 10px;
   font-size: var(--cr-text-xs);
 }
 
 .cr-btn--icon {
   padding: 0;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--cr-radius-sm);
 }
 
@@ -209,7 +224,8 @@ kbd {
   border: 1px solid var(--cr-border);
   border-radius: var(--cr-radius-sm);
   outline: none;
-  transition: border-color var(--cr-dur-fast), box-shadow var(--cr-dur-fast);
+  transition: border-color var(--cr-dur-fast) var(--cr-ease),
+    box-shadow var(--cr-dur-fast) var(--cr-ease);
 }
 
 .cr-input::placeholder {
@@ -227,10 +243,11 @@ kbd {
   align-items: center;
   gap: 4px;
   max-width: 100%;
-  padding: 1px 7px;
+  padding: 2px 8px;
   font-size: var(--cr-text-2xs);
   font-weight: 600;
-  letter-spacing: 0.02em;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
   color: var(--cr-text-dim);
   background: var(--cr-bg-sunken);
   border: 1px solid var(--cr-border-subtle);
@@ -273,14 +290,165 @@ kbd {
 .cr-chip--mono {
   font-family: var(--cr-font-mono);
   font-weight: 500;
+  letter-spacing: 0;
   text-transform: none;
 }
 
-/* ---- 卡片 / 面板 ---- */
+/* ---- 状态点：给「实时」「命中」这类不需要文字的小状态用 ---- */
+.cr-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--cr-border-strong);
+}
+
+.cr-dot.is-ok {
+  background: var(--cr-ok);
+}
+
+.cr-dot.is-warn {
+  background: var(--cr-warn);
+}
+
+.cr-dot.is-danger {
+  background: var(--cr-danger);
+}
+
+.cr-dot.is-accent {
+  background: var(--cr-accent);
+}
+
+.cr-dot.is-violet {
+  background: var(--cr-violet);
+}
+
+/* ---- 进度条：全站统一的「占比」表达 ---- */
+.cr-bar {
+  position: relative;
+  display: block;
+  height: 6px;
+  overflow: hidden;
+  background: var(--cr-track);
+  border-radius: var(--cr-radius-pill);
+}
+
+.cr-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: var(--cr-radius-pill);
+  background: var(--cr-accent);
+  transition: width var(--cr-dur-base) var(--cr-ease);
+}
+
+.cr-bar.is-ok > span {
+  background: var(--cr-ok);
+}
+
+.cr-bar.is-warn > span {
+  background: var(--cr-warn);
+}
+
+.cr-bar.is-danger > span {
+  background: var(--cr-danger);
+}
+
+.cr-bar.is-violet > span {
+  background: var(--cr-violet);
+}
+
+.cr-bar.is-faint > span {
+  background: var(--cr-border-strong);
+}
+
+.cr-bar--thin {
+  height: 3px;
+}
+
+/* 多段占比条：命中 / 部分 / 未命中 这种「加起来是 100%」的分布 */
+.cr-stack {
+  display: flex;
+  height: 8px;
+  overflow: hidden;
+  background: var(--cr-track);
+  border-radius: var(--cr-radius-pill);
+}
+
+.cr-stack > span {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  transition: width var(--cr-dur-base) var(--cr-ease);
+}
+
+.cr-stack > span + span {
+  border-left: 1px solid var(--cr-bg-panel);
+}
+
+.cr-stack .is-ok {
+  background: var(--cr-ok);
+}
+
+.cr-stack .is-warn {
+  background: var(--cr-warn);
+}
+
+.cr-stack .is-danger {
+  background: var(--cr-danger);
+}
+
+.cr-stack .is-faint {
+  background: var(--cr-border-strong);
+}
+
+.cr-stack .is-accent {
+  background: var(--cr-accent);
+}
+
+/* ---- 分段控件：排序、主题、模式切换都用它 ---- */
+.cr-segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--cr-bg-sunken);
+  border: 1px solid var(--cr-border-subtle);
+  border-radius: var(--cr-radius-pill);
+}
+
+.cr-segmented__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 3px 10px;
+  font-size: var(--cr-text-xs);
+  font-weight: 600;
+  color: var(--cr-text-faint);
+  background: transparent;
+  border: none;
+  border-radius: var(--cr-radius-pill);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--cr-dur-fast) var(--cr-ease),
+    background var(--cr-dur-fast) var(--cr-ease);
+}
+
+.cr-segmented__btn:hover {
+  color: var(--cr-text);
+}
+
+.cr-segmented__btn.is-active {
+  color: var(--cr-accent);
+  background: var(--cr-bg-panel);
+  box-shadow: var(--cr-shadow-sm);
+}
+
+/* ---- 卡片 ---- */
 .cr-card {
   background: var(--cr-bg-raised);
   border: 1px solid var(--cr-border);
   border-radius: var(--cr-radius-md);
+  box-shadow: var(--cr-shadow-sm);
 }
 
 /* ---- KPI ---- */
@@ -293,11 +461,13 @@ kbd {
 .cr-kpi {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 10px 12px;
+  gap: 3px;
+  min-width: 0;
+  padding: 12px 14px;
   background: var(--cr-bg-raised);
   border: 1px solid var(--cr-border);
   border-radius: var(--cr-radius-md);
+  box-shadow: var(--cr-shadow-sm);
 }
 
 .cr-kpi__label {
@@ -312,9 +482,13 @@ kbd {
   font-family: var(--cr-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: var(--cr-text-xl);
-  font-weight: 600;
-  line-height: 1.25;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
   color: var(--cr-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cr-kpi__value--accent {
@@ -335,7 +509,54 @@ kbd {
 
 .cr-kpi__sub {
   font-size: var(--cr-text-xs);
+  line-height: 1.45;
   color: var(--cr-text-dim);
+}
+
+/* ---- 键值列表：dl 里一行「标签 …… 值」 ---- */
+.cr-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+}
+
+.cr-kv > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--cr-space-3);
+}
+
+.cr-kv dt {
+  font-size: var(--cr-text-xs);
+  color: var(--cr-text-dim);
+}
+
+.cr-kv dd {
+  margin: 0;
+  font-family: var(--cr-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--cr-text-md);
+  font-weight: 600;
+  color: var(--cr-text);
+  white-space: nowrap;
+}
+
+.cr-kv dd.is-ok {
+  color: var(--cr-ok);
+}
+
+.cr-kv dd.is-warn {
+  color: var(--cr-warn);
+}
+
+.cr-kv dd.is-danger {
+  color: var(--cr-danger);
+}
+
+.cr-kv dd.is-accent {
+  color: var(--cr-accent);
 }
 
 /* ---- 表格 ---- */
@@ -346,22 +567,21 @@ kbd {
 }
 
 .cr-table th {
-  text-align: left;
-  padding: 7px 10px;
+  padding: 8px 10px;
   font-size: var(--cr-text-2xs);
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.04em;
   color: var(--cr-text-faint);
-  border-bottom: 1px solid var(--cr-border);
+  text-align: left;
   white-space: nowrap;
+  border-bottom: 1px solid var(--cr-border);
 }
 
 .cr-table td {
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--cr-border-subtle);
+  padding: 9px 10px;
   color: var(--cr-text);
-  vertical-align: top;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--cr-border-subtle);
 }
 
 .cr-table tbody tr:last-child td {
@@ -383,13 +603,20 @@ kbd {
 
 .cr-section__title {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--cr-space-2);
-  margin-bottom: var(--cr-space-2);
+  margin-bottom: var(--cr-space-3);
   font-size: var(--cr-text-xs);
   font-weight: 700;
-  letter-spacing: 0.02em;
-  color: var(--cr-text-faint);
+  letter-spacing: 0.04em;
+  color: var(--cr-text-dim);
+}
+
+.cr-section__title::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--cr-border-subtle);
 }
 
 /* ---- 空态 / 加载 ---- */
@@ -400,14 +627,14 @@ kbd {
   justify-content: center;
   gap: var(--cr-space-2);
   padding: var(--cr-space-7) var(--cr-space-5);
-  text-align: center;
-  color: var(--cr-text-dim);
   font-size: var(--cr-text-sm);
+  color: var(--cr-text-dim);
+  text-align: center;
 }
 
 .cr-empty__title {
   font-size: var(--cr-text-base);
-  font-weight: 600;
+  font-weight: 650;
   color: var(--cr-text);
 }
 
@@ -429,8 +656,8 @@ kbd {
   align-items: center;
   justify-content: center;
   padding: var(--cr-space-8) var(--cr-space-5);
-  color: var(--cr-text-dim);
   font-size: var(--cr-text-sm);
+  color: var(--cr-text-dim);
   text-align: center;
 }
 
@@ -446,13 +673,14 @@ kbd {
   background: var(--cr-code-bg);
   color: var(--cr-code-text);
   font-size: var(--cr-text-sm);
-  line-height: 1.55;
+  line-height: 1.6;
   white-space: pre;
   tab-size: 2;
 }
 
 .cr-diff-line {
   display: block;
+  padding: 0 6px;
 }
 
 .cr-diff-line--add {

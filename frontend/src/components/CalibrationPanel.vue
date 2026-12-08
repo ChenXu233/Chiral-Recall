@@ -115,7 +115,7 @@ const biasWords = computed(() => {
         <div v-else class="alignment">
           <div v-for="candidate in alignment" :key="candidate.block" class="candidate">
             <span class="cr-mono candidate__block">{{ candidate.block }}</span>
-            <span class="candidate__bar">
+            <span class="cr-bar is-accent candidate__bar">
               <span :style="{ width: formatPercent(candidate.share) }"></span>
             </span>
             <span class="cr-num candidate__share">{{ formatPercent(candidate.share) }}</span>
@@ -151,7 +151,7 @@ const biasWords = computed(() => {
 
 <style scoped>
 .calibration {
-  padding: var(--cr-space-4);
+  padding: var(--cr-space-5);
 }
 
 .bias-word {
@@ -206,17 +206,6 @@ const biasWords = computed(() => {
 
 .candidate__bar {
   flex: 1;
-  height: 6px;
-  overflow: hidden;
-  background: var(--cr-bg-sunken);
-  border-radius: var(--cr-radius-pill);
-}
-
-.candidate__bar span {
-  display: block;
-  height: 100%;
-  background: var(--cr-accent);
-  border-radius: var(--cr-radius-pill);
 }
 
 .candidate__share {

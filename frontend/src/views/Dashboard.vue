@@ -148,12 +148,6 @@ const activeHint = computed(() => activeTabDef.value?.hint ?? '');
 
 const orderedTurns = computed(() => [...turns.value].sort((a, b) => a.turn_number - b.turn_number));
 
-const turnPosition = computed(() => {
-  if (selectedTurnNumber.value === 0) return '';
-  const index = orderedTurns.value.findIndex((t) => t.turn_number === selectedTurnNumber.value);
-  return index >= 0 ? `第 ${index + 1} / ${orderedTurns.value.length} 轮` : '';
-});
-
 const canStepBack = computed(() => {
   if (selectedTurnNumber.value === 0) return orderedTurns.value.length > 0;
   const index = orderedTurns.value.findIndex((t) => t.turn_number === selectedTurnNumber.value);
@@ -170,6 +164,50 @@ const clientChip = computed(() => {
   const quality = session.value?.client_quality;
   if (!quality || quality === 'absent') return null;
   return clientQualityTerm(quality);
+});
+
+/* ---- 会话头：命中率环、轮次分布、一句话结论 ---- */
+
+/** 部分命中轮数：cache_hits 里 token 没吃满 prompt 的那些。 */
+const partialTurns = computed(
+  () => turns.value.filter((turn) => turn.cache_hit === true && (turn.token_usage?.cached_input_tokens ?? 0) < (turn.token_usage?.input_tokens ?? 0)).length,
+);
+
+/**
+ * 完整命中轮数。后端的 cache_hits 把「部分命中」也算在命中里，
+ * 分布条如果直接用 cache_hits 再加一次 partial，加起来会超过总轮数。
+ */
+const fullHits = computed(() => Math.max((session.value?.cache_hits ?? 0) - partialTurns.value, 0));
+
+const hitTone = computed(() => {
+  const rate = hitRate.value;
+  if (rate === null) return 'faint';
+  if (rate >= 0.7) return 'ok';
+  if (rate >= 0.3) return 'warn';
+  return 'danger';
+});
+
+/** 环的 stroke-dasharray：周长 2πr ≈ 113.1，按命中率截取。 */
+const dialDash = computed(() => {
+  const circumference = 2 * Math.PI * 18;
+  const filled = Math.max(0, Math.min(1, hitRate.value ?? 0)) * circumference;
+  return `${filled.toFixed(1)} ${circumference.toFixed(1)}`;
+});
+
+function turnShare(count: number): string {
+  const total = turns.value.length;
+  return total > 0 ? `${((count / total) * 100).toFixed(2)}%` : '0%';
+}
+
+const sessionVerdict = computed(() => {
+  const value = session.value;
+  if (!value) return '';
+  const observed = value.cache_hits + value.cache_misses;
+  if (observed === 0) return '还没有带 usage 的轮次，先在下面挑一轮看看 prompt。';
+  const rate = value.cache_hits / observed;
+  if (rate >= 0.85) return '缓存基本接上了，剩下的问题集中在少数几轮。';
+  if (rate >= 0.5) return '缓存一半在起作用，浪费集中在少数几轮。';
+  return '缓存大面积没接上，先看浪费最多的那一轮。';
 });
 
 function openTab(tab: 'causes' | 'calibration' | 'cost'): void {
@@ -198,7 +236,11 @@ async function openTurn(turnNumber: number): Promise<void> {
   <div class="app">
     <header class="topbar">
       <div class="topbar__brand">
-        <span class="topbar__logo" aria-hidden="true">CR</span>
+        <span class="topbar__logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M4 7h9M4 12h16M4 17h9" />
+          </svg>
+        </span>
         <div class="topbar__titles">
           <h1 class="topbar__name">Chiral-Recall</h1>
           <p class="topbar__tag">查清楚每一次前缀缓存为什么没命中</p>
@@ -206,10 +248,10 @@ async function openTurn(turnNumber: number): Promise<void> {
       </div>
 
       <div class="topbar__actions">
-        <label class="live" :title="live ? '正在通过 SSE 接收新轮次' : '打开后自动接收新轮次'">
+        <label class="live" :class="{ 'is-on': live }" :title="live ? '正在通过 SSE 接收新轮次' : '打开后自动接收新轮次'">
           <input v-model="live" type="checkbox" />
-          <span class="live__dot" :class="{ 'is-on': live }"></span>
-          实时
+          <span class="live__dot" aria-hidden="true"></span>
+          <span>实时</span>
         </label>
         <ThemeToggle />
       </div>
@@ -270,43 +312,64 @@ async function openTurn(turnNumber: number): Promise<void> {
               </div>
             </div>
 
-            <div class="cr-kpis session-head__kpis">
-              <div class="cr-kpi">
-                <span class="cr-kpi__label">命中率</span>
-                <span
-                  class="cr-kpi__value"
-                  :class="hitRate === null ? '' : hitRate >= 0.7 ? 'cr-kpi__value--ok' : hitRate >= 0.3 ? 'cr-kpi__value--warn' : 'cr-kpi__value--danger'"
-                >{{ formatPercent(hitRate) }}</span>
-                <span class="cr-kpi__sub">
-                  {{ session.cache_hits }} 命中 · {{ session.cache_misses }} 未命中 ·
-                  {{ session.cache_unknown }} 无数据
-                </span>
+            <!--
+              会话头只回答一件事：这个会话的缓存有没有起作用。
+              命中率做成环 + 分布条（一眼看出命中 / 部分 / 未命中 / 无数据的比例），
+              其余四个数字退成等宽的小格，不再各占一张大卡片抢注意力。
+            -->
+            <div class="headline">
+              <div class="dial" :class="`is-${hitTone}`">
+                <svg viewBox="0 0 44 44" aria-hidden="true">
+                  <circle class="dial__track" cx="22" cy="22" r="18" />
+                  <circle
+                    class="dial__value"
+                    cx="22"
+                    cy="22"
+                    r="18"
+                    :stroke-dasharray="dialDash"
+                    :transform="`rotate(-90 22 22)`"
+                  />
+                </svg>
+                <span class="dial__num cr-num">{{ formatPercent(hitRate) }}</span>
               </div>
-              <div class="cr-kpi">
-                <span class="cr-kpi__label">命中 token</span>
-                <span class="cr-kpi__value">{{ formatTokens(session.cached_input_tokens) }}</span>
-                <span class="cr-kpi__sub">
-                  共 {{ formatTokens(session.input_tokens) }} prompt
-                  <template v-if="cachedRatio !== null"> · {{ formatPercent(cachedRatio) }}</template>
-                </span>
+
+              <div class="headline__main">
+                <p class="headline__text">{{ sessionVerdict }}</p>
+                <div class="cr-stack" role="img" :aria-label="`完整命中 ${fullHits} 轮，部分命中 ${partialTurns} 轮，未命中 ${session.cache_misses} 轮，无数据 ${session.cache_unknown} 轮`">
+                  <span v-if="fullHits" class="is-ok" :style="{ width: turnShare(fullHits) }"></span>
+                  <span v-if="partialTurns" class="is-warn" :style="{ width: turnShare(partialTurns) }"></span>
+                  <span v-if="session.cache_misses" class="is-danger" :style="{ width: turnShare(session.cache_misses) }"></span>
+                  <span v-if="session.cache_unknown" class="is-faint" :style="{ width: turnShare(session.cache_unknown) }"></span>
+                </div>
+                <div class="legend">
+                  <span v-if="fullHits"><i class="cr-dot is-ok"></i>{{ fullHits }} 完整命中</span>
+                  <span v-if="partialTurns"><i class="cr-dot is-warn"></i>{{ partialTurns }} 部分命中</span>
+                  <span><i class="cr-dot is-danger"></i>{{ session.cache_misses }} 未命中</span>
+                  <span v-if="session.cache_unknown"><i class="cr-dot"></i>{{ session.cache_unknown }} 无 usage</span>
+                </div>
               </div>
-              <div class="cr-kpi">
-                <span class="cr-kpi__label">浪费 token</span>
-                <span class="cr-kpi__value cr-kpi__value--warn">{{ formatTokens(wastedTokens) }}</span>
-                <span class="cr-kpi__sub">没被缓存复用的 prompt</span>
-              </div>
-              <div class="cr-kpi">
-                <span class="cr-kpi__label">轮次</span>
-                <span class="cr-kpi__value">{{ session.turn_count }}</span>
-                <span class="cr-kpi__sub">{{ turnPosition || '还没选中某一轮' }}</span>
-              </div>
-              <div v-if="cost?.enabled" class="cr-kpi">
-                <span class="cr-kpi__label">缓存省下</span>
-                <span class="cr-kpi__value cr-kpi__value--ok">
-                  {{ formatMoney(cost.session.saved, cost.pricing.currency) }}
-                </span>
-                <span class="cr-kpi__sub">实际 {{ formatMoney(cost.session.actual, cost.pricing.currency) }}</span>
-              </div>
+
+              <dl class="facts">
+                <div>
+                  <dt>命中 token</dt>
+                  <dd class="cr-num">
+                    {{ formatTokens(session.cached_input_tokens) }}
+                    <small v-if="cachedRatio !== null" class="cr-faint">/ {{ formatPercent(cachedRatio) }}</small>
+                  </dd>
+                </div>
+                <div>
+                  <dt>浪费 token</dt>
+                  <dd class="cr-num is-warn">{{ formatTokens(wastedTokens) }}</dd>
+                </div>
+                <div>
+                  <dt>轮次</dt>
+                  <dd class="cr-num">{{ session.turn_count }}</dd>
+                </div>
+                <div v-if="cost?.enabled">
+                  <dt>缓存省下</dt>
+                  <dd class="cr-num is-ok">{{ formatMoney(cost.session.saved, cost.pricing.currency) }}</dd>
+                </div>
+              </dl>
             </div>
           </section>
 
@@ -329,39 +392,45 @@ async function openTurn(turnNumber: number): Promise<void> {
 
             <div class="detail">
               <nav class="tabs" aria-label="视图">
-                <button
-                  v-for="tab in tabs"
-                  :key="tab.id"
-                  class="tab"
-                  :class="{ 'is-active': currentTab === tab.id, 'is-disabled': !tab.ready }"
-                  :disabled="!tab.ready"
-                  :title="tab.ready ? tab.hint : tab.blocker"
-                  :aria-current="currentTab === tab.id"
-                  @click="activeTab = tab.id"
-                >
-                  {{ tab.label }}
-                </button>
+                <div class="tabs__list">
+                  <button
+                    v-for="tab in tabs"
+                    :key="tab.id"
+                    class="tab"
+                    :class="{ 'is-active': currentTab === tab.id, 'is-disabled': !tab.ready }"
+                    :disabled="!tab.ready"
+                    :title="tab.ready ? tab.hint : tab.blocker"
+                    :aria-current="currentTab === tab.id"
+                    @click="activeTab = tab.id"
+                  >
+                    {{ tab.label }}
+                  </button>
+                </div>
 
                 <div class="tabs__nav">
                   <span v-if="selectedTurn" class="tabs__turn">
-                    第 <b class="cr-num">{{ selectedTurn.turn_number }}</b> 轮
-                    <span v-if="promptDiff" class="cr-chip cr-chip--mono">
+                    <span class="tabs__turn-label">第 <b class="cr-num">{{ selectedTurn.turn_number }}</b> 轮</span>
+                    <span v-if="promptDiff" class="cr-chip cr-chip--mono" :title="promptKindTerm(promptDiff.kind).hint">
                       {{ promptKindTerm(promptDiff.kind).short }}
                     </span>
                   </span>
                   <span v-else class="tabs__turn cr-faint">未选中轮次</span>
-                  <button
-                    class="cr-btn cr-btn--ghost cr-btn--icon"
-                    :disabled="!canStepBack"
-                    title="上一轮"
-                    @click="dash.stepTurn(-1)"
-                  >‹</button>
-                  <button
-                    class="cr-btn cr-btn--ghost cr-btn--icon"
-                    :disabled="!canStepForward"
-                    title="下一轮"
-                    @click="dash.stepTurn(1)"
-                  >›</button>
+                  <div class="tabs__steps">
+                    <button
+                      class="cr-btn cr-btn--ghost cr-btn--icon"
+                      :disabled="!canStepBack"
+                      title="上一轮"
+                      aria-label="上一轮"
+                      @click="dash.stepTurn(-1)"
+                    >‹</button>
+                    <button
+                      class="cr-btn cr-btn--ghost cr-btn--icon"
+                      :disabled="!canStepForward"
+                      title="下一轮"
+                      aria-label="下一轮"
+                      @click="dash.stepTurn(1)"
+                    >›</button>
+                  </div>
                 </div>
               </nav>
 
@@ -456,7 +525,7 @@ async function openTurn(turnNumber: number): Promise<void> {
   justify-content: space-between;
   gap: var(--cr-space-4);
   flex: 0 0 var(--cr-topbar-h);
-  padding: 0 var(--cr-space-4) 0 var(--cr-space-3);
+  padding: 0 var(--cr-space-4) 0 var(--cr-space-4);
   background: var(--cr-bg-panel);
   border-bottom: 1px solid var(--cr-border);
 }
@@ -464,7 +533,7 @@ async function openTurn(turnNumber: number): Promise<void> {
 .topbar__brand {
   display: flex;
   align-items: center;
-  gap: var(--cr-space-2);
+  gap: var(--cr-space-3);
   min-width: 0;
 }
 
@@ -472,28 +541,36 @@ async function openTurn(turnNumber: number): Promise<void> {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  font-family: var(--cr-font-mono);
-  font-size: var(--cr-text-xs);
-  font-weight: 700;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
   color: var(--cr-on-accent);
-  background: linear-gradient(135deg, var(--cr-accent), var(--cr-violet));
-  border-radius: var(--cr-radius-sm);
+  background: linear-gradient(140deg, var(--cr-accent), var(--cr-violet));
+  border-radius: 9px;
+  box-shadow: var(--cr-shadow-sm);
+}
+
+.topbar__logo svg {
+  width: 17px;
+  height: 17px;
 }
 
 .topbar__titles {
+  display: flex;
+  align-items: baseline;
+  gap: var(--cr-space-3);
   min-width: 0;
 }
 
 .topbar__name {
   font-size: var(--cr-text-base);
-  font-weight: 650;
-  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
 }
 
 .topbar__tag {
-  font-size: var(--cr-text-2xs);
+  font-size: var(--cr-text-xs);
   color: var(--cr-text-faint);
   white-space: nowrap;
   overflow: hidden;
@@ -504,17 +581,34 @@ async function openTurn(turnNumber: number): Promise<void> {
   display: flex;
   align-items: center;
   gap: var(--cr-space-3);
+  flex: 0 0 auto;
 }
 
 .live {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px 0 9px;
   font-size: var(--cr-text-xs);
   font-weight: 600;
   color: var(--cr-text-dim);
+  background: var(--cr-bg-sunken);
+  border: 1px solid var(--cr-border-subtle);
+  border-radius: var(--cr-radius-pill);
   cursor: pointer;
   user-select: none;
+  transition: color var(--cr-dur-fast) var(--cr-ease),
+    border-color var(--cr-dur-fast) var(--cr-ease);
+}
+
+.live:hover {
+  color: var(--cr-text);
+}
+
+.live.is-on {
+  color: var(--cr-ok);
+  border-color: var(--cr-ok-border);
 }
 
 .live input {
@@ -529,10 +623,11 @@ async function openTurn(turnNumber: number): Promise<void> {
   height: 7px;
   border-radius: 50%;
   background: var(--cr-border-strong);
-  transition: background var(--cr-dur-fast), box-shadow var(--cr-dur-fast);
+  transition: background var(--cr-dur-fast) var(--cr-ease),
+    box-shadow var(--cr-dur-fast) var(--cr-ease);
 }
 
-.live__dot.is-on {
+.live.is-on .live__dot {
   background: var(--cr-ok);
   box-shadow: 0 0 0 3px var(--cr-ok-soft);
 }
@@ -562,7 +657,10 @@ async function openTurn(turnNumber: number): Promise<void> {
 }
 
 .banner {
-  padding: 8px 16px;
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-2);
+  padding: 9px var(--cr-space-4);
   font-size: var(--cr-text-sm);
   border-bottom: 1px solid var(--cr-border);
 }
@@ -580,7 +678,7 @@ async function openTurn(turnNumber: number): Promise<void> {
 /* ---------- 会话头 ---------- */
 .session-head {
   flex: 0 0 auto;
-  padding: var(--cr-space-3) var(--cr-space-4);
+  padding: var(--cr-space-4) var(--cr-space-5);
   background: var(--cr-bg-panel);
   border-bottom: 1px solid var(--cr-border);
 }
@@ -590,27 +688,27 @@ async function openTurn(turnNumber: number): Promise<void> {
   align-items: center;
   gap: var(--cr-space-3);
   flex-wrap: wrap;
-  margin-bottom: var(--cr-space-3);
+  margin-bottom: var(--cr-space-4);
 }
 
 .session-head__id {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
 .session-head__label {
   font-size: var(--cr-text-2xs);
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.08em;
   color: var(--cr-text-faint);
 }
 
 .session-head__hash {
   font-size: var(--cr-text-md);
   font-weight: 600;
+  color: var(--cr-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -629,8 +727,128 @@ async function openTurn(turnNumber: number): Promise<void> {
   color: var(--cr-text-faint);
 }
 
-.session-head__kpis {
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+/* 命中率环 + 结论 + 分布 + 四个数：一行说完这个会话的状态 */
+.headline {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--cr-space-5);
+}
+
+.dial {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 62px;
+  height: 62px;
+}
+
+.dial svg {
+  width: 100%;
+  height: 100%;
+}
+
+.dial__track {
+  fill: none;
+  stroke: var(--cr-track);
+  stroke-width: 5;
+}
+
+.dial__value {
+  fill: none;
+  stroke: var(--cr-border-strong);
+  stroke-width: 5;
+  stroke-linecap: round;
+  transition: stroke-dasharray var(--cr-dur-base) var(--cr-ease);
+}
+
+.dial.is-ok .dial__value {
+  stroke: var(--cr-ok);
+}
+
+.dial.is-warn .dial__value {
+  stroke: var(--cr-warn);
+}
+
+.dial.is-danger .dial__value {
+  stroke: var(--cr-danger);
+}
+
+.dial__num {
+  position: absolute;
+  font-size: var(--cr-text-lg);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--cr-text);
+}
+
+.headline__main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-2);
+  min-width: 0;
+}
+
+.headline__text {
+  font-size: var(--cr-text-base);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--cr-text);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px var(--cr-space-4);
+  font-size: var(--cr-text-xs);
+  color: var(--cr-text-dim);
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.facts {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(84px, auto);
+  gap: 0 var(--cr-space-6);
+  margin: 0;
+  padding-left: var(--cr-space-5);
+  border-left: 1px solid var(--cr-border-subtle);
+}
+
+.facts dt {
+  font-size: var(--cr-text-2xs);
+  font-weight: 600;
+  color: var(--cr-text-faint);
+  white-space: nowrap;
+}
+
+.facts dd {
+  margin: 2px 0 0;
+  font-size: var(--cr-text-lg);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--cr-text);
+  white-space: nowrap;
+}
+
+.facts dd small {
+  margin-left: 4px;
+  font-size: var(--cr-text-xs);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.facts dd.is-ok {
+  color: var(--cr-ok);
+}
+
+.facts dd.is-warn {
+  color: var(--cr-warn);
 }
 
 /* ---------- 分栏 ---------- */
@@ -654,21 +872,21 @@ async function openTurn(turnNumber: number): Promise<void> {
   display: flex;
   align-items: center;
   gap: var(--cr-space-2);
-  padding: var(--cr-space-2) var(--cr-space-3);
+  height: 41px;
+  padding: 0 var(--cr-space-3);
   border-bottom: 1px solid var(--cr-border);
 }
 
 .turns-col__title {
-  font-size: var(--cr-text-xs);
+  font-size: var(--cr-text-2xs);
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.08em;
   color: var(--cr-text-faint);
 }
 
 .turns-col__count {
+  padding: 1px 7px;
   font-size: var(--cr-text-2xs);
-  padding: 0 6px;
   color: var(--cr-text-dim);
   background: var(--cr-bg-sunken);
   border-radius: var(--cr-radius-pill);
@@ -686,30 +904,58 @@ async function openTurn(turnNumber: number): Promise<void> {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  background: var(--cr-bg);
 }
 
 /* ---------- 标签 ---------- */
 .tabs {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--cr-space-3);
+  height: 41px;
   padding: 0 var(--cr-space-3);
-  overflow-x: auto;
   background: var(--cr-bg-panel);
   border-bottom: 1px solid var(--cr-border);
 }
 
+.tabs__list {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabs__list::-webkit-scrollbar {
+  display: none;
+}
+
 .tab {
-  padding: 10px 10px;
+  position: relative;
+  flex: 0 0 auto;
+  height: 40px;
+  padding: 0 11px;
   font-size: var(--cr-text-sm);
   font-weight: 600;
   color: var(--cr-text-dim);
   white-space: nowrap;
   background: none;
   border: none;
-  border-bottom: 2px solid transparent;
   cursor: pointer;
-  transition: color var(--cr-dur-fast), border-color var(--cr-dur-fast);
+  transition: color var(--cr-dur-fast) var(--cr-ease);
+}
+
+.tab::after {
+  content: "";
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  left: 8px;
+  height: 2px;
+  background: transparent;
+  border-radius: var(--cr-radius-pill) var(--cr-radius-pill) 0 0;
+  transition: background var(--cr-dur-fast) var(--cr-ease);
 }
 
 .tab:hover {
@@ -718,13 +964,16 @@ async function openTurn(turnNumber: number): Promise<void> {
 
 .tab.is-active {
   color: var(--cr-accent);
-  border-bottom-color: var(--cr-accent);
+}
+
+.tab.is-active::after {
+  background: var(--cr-accent);
 }
 
 .tab.is-disabled {
   color: var(--cr-text-faint);
   cursor: not-allowed;
-  opacity: 0.7;
+  opacity: 0.6;
 }
 
 .tab.is-disabled:hover {
@@ -734,9 +983,9 @@ async function openTurn(turnNumber: number): Promise<void> {
 .tabs__nav {
   display: flex;
   align-items: center;
-  gap: var(--cr-space-1);
+  gap: var(--cr-space-2);
+  flex: 0 0 auto;
   margin-left: auto;
-  padding-left: var(--cr-space-3);
 }
 
 .tabs__turn {
@@ -748,11 +997,20 @@ async function openTurn(turnNumber: number): Promise<void> {
   white-space: nowrap;
 }
 
+.tabs__turn-label b {
+  color: var(--cr-text);
+}
+
+.tabs__steps {
+  display: inline-flex;
+  gap: 2px;
+}
+
 .tabs__hint {
-  padding: 6px var(--cr-space-4);
+  padding: 8px var(--cr-space-5);
   font-size: var(--cr-text-xs);
   color: var(--cr-text-faint);
-  background: var(--cr-bg-panel);
+  background: var(--cr-bg);
   border-bottom: 1px solid var(--cr-border-subtle);
 }
 
@@ -841,6 +1099,25 @@ async function openTurn(turnNumber: number): Promise<void> {
   color: var(--cr-text-dim);
 }
 
+/* ---------- 中等宽度：会话头三段挤不下就换行 ---------- */
+@media (max-width: 1320px) {
+  .headline {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--cr-space-4);
+  }
+
+  .facts {
+    grid-column: 1 / -1;
+    grid-auto-flow: row;
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+    gap: var(--cr-space-3) var(--cr-space-5);
+    padding-top: var(--cr-space-3);
+    padding-left: 0;
+    border-top: 1px solid var(--cr-border-subtle);
+    border-left: none;
+  }
+}
+
 /* ---------- 窄窗口：纵向堆叠，两列表都变成横向滑条 ---------- */
 @media (max-width: 960px) {
   .app__body {
@@ -863,12 +1140,58 @@ async function openTurn(turnNumber: number): Promise<void> {
     border-bottom: 1px solid var(--cr-border);
   }
 
-  .session-head__kpis {
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  .topbar__tag {
+    display: none;
+  }
+
+  .session-head {
+    padding: var(--cr-space-3) var(--cr-space-4);
+  }
+
+  .tabs {
+    padding: 0 var(--cr-space-2);
+  }
+
+  .tabs__hint {
+    padding: 7px var(--cr-space-4);
+  }
+}
+
+@media (max-width: 560px) {
+  .headline {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dial {
+    display: none;
+  }
+
+  .facts {
+    gap: var(--cr-space-3) var(--cr-space-4);
+  }
+
+  /*
+   * 窄屏下标签和轮次导航抢同一条 420px：标签被挤到只剩「概览 / 成因」。
+   * 改成上下两行——标签独占一行可横向滚，轮次导航单独一行。
+   */
+  .tabs {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 0;
+  }
+
+  .tabs__list {
+    flex: 1 1 100%;
+    order: 2;
+    padding: 0 var(--cr-space-2);
+    border-top: 1px solid var(--cr-border-subtle);
   }
 
   .tabs__nav {
-    padding-left: var(--cr-space-2);
+    flex: 1 1 100%;
+    justify-content: space-between;
+    margin-left: 0;
+    padding: 4px var(--cr-space-3);
   }
 }
 </style>

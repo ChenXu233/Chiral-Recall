@@ -97,7 +97,7 @@ defineProps<{
 
 <style scoped>
 .cost {
-  padding: var(--cr-space-4);
+  padding: var(--cr-space-5);
 }
 
 .num {

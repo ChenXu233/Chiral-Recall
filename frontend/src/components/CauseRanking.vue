@@ -55,7 +55,7 @@ function share(wasted: number, total: number): number | null {
             <td class="num cr-num is-warn">{{ formatInt(bucket.wasted_tokens) }}</td>
             <td>
               <div class="share">
-                <span class="share__bar">
+                <span class="cr-bar cr-bar--thin is-danger share__bar">
                   <span :style="{ width: formatPercent(share(bucket.wasted_tokens, summary.wasted_tokens)) }"></span>
                 </span>
                 <span class="share__num cr-num">{{ formatPercent(share(bucket.wasted_tokens, summary.wasted_tokens)) }}</span>
@@ -83,7 +83,7 @@ function share(wasted: number, total: number): number | null {
 
 <style scoped>
 .causes {
-  padding: var(--cr-space-4);
+  padding: var(--cr-space-5);
 }
 
 .lede {
@@ -135,17 +135,6 @@ function share(wasted: number, total: number): number | null {
 
 .share__bar {
   flex: 1;
-  height: 4px;
-  overflow: hidden;
-  background: var(--cr-bg-sunken);
-  border-radius: var(--cr-radius-pill);
-}
-
-.share__bar span {
-  display: block;
-  height: 100%;
-  background: var(--cr-danger);
-  border-radius: var(--cr-radius-pill);
 }
 
 .share__num {

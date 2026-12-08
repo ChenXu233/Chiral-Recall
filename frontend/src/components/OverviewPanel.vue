@@ -7,8 +7,8 @@ import { formatAgo, formatMoney, formatPercent, formatTokens } from '../lib/form
 /**
  * Overview：打开会话后第一眼看到的东西。
  *
- * 原来的界面一进来就把八个 Tab 摊在面前，用户不知道点哪个。这里先回答三件事：
- * 这个会话现在什么状况、哪里在浪费、下一步该点哪一轮。
+ * 回答三件事：这个会话现在什么状况、哪里在浪费、下一步该点哪一轮。
+ * 卡片统一成「标题 + 一句说明 + 内容 + 一个动作」，不再各画各的。
  */
 const props = defineProps<{
   session: Session;
@@ -33,7 +33,8 @@ const topWaste = computed(() => {
     }))
     .filter((row) => row.wasted > 0)
     .sort((a, b) => b.wasted - a.wasted);
-  return rows.slice(0, 5);
+  const total = rows.reduce((sum, row) => sum + row.wasted, 0);
+  return rows.slice(0, 5).map((row) => ({ ...row, share: total > 0 ? row.wasted / total : 0 }));
 });
 
 const worstCause = computed(() => {
@@ -41,14 +42,13 @@ const worstCause = computed(() => {
   return [...buckets].sort((a, b) => b.wasted_tokens - a.wasted_tokens)[0] ?? null;
 });
 
+/** 会话头已经给过结论，这里只说「下一步看哪」。 */
 const headline = computed(() => {
-  const rate = props.session.cache_hits + props.session.cache_misses > 0
-    ? props.session.cache_hits / (props.session.cache_hits + props.session.cache_misses)
-    : null;
-  if (rate === null) return '还没有带 usage 的轮次，先看看下面的轮次列表里有没有数据。';
-  if (rate >= 0.85) return '缓存基本起作用了。剩下的浪费集中在少数几轮，点开看看值不值得修。';
-  if (rate >= 0.5) return '缓存一半在起作用。往下看「最大浪费」，那几轮通常是同一个原因。';
-  return '缓存大面积没起作用。先看「最大浪费」的第一轮，八成能找到重复出现的前缀变动。';
+  const observed = props.session.cache_hits + props.session.cache_misses;
+  if (observed === 0) return '还没有带 usage 的轮次，先在左边挑一轮看看 prompt。';
+  if (!topWaste.value.length) return '没有记录到浪费：命中的部分已经吃满了。';
+  const first = topWaste.value[0]!;
+  return `浪费最集中在第 ${first.turn.turn_number} 轮（${causeTerm(first.turn.cache_reason).short}），点它看能怎么修。`;
 });
 
 const calibrationLine = computed(() => {
@@ -56,8 +56,10 @@ const calibrationLine = computed(() => {
   if (!calib || calib.observed_turns === 0) return null;
   const gap = Math.abs((calib.actual_hit_rate ?? 0) - (calib.predicted_hit_rate ?? 0));
   return {
-    predicted: formatPercent(calib.predicted_hit_rate),
-    actual: formatPercent(calib.actual_hit_rate),
+    predicted: calib.predicted_hit_rate ?? 0,
+    actual: calib.actual_hit_rate ?? 0,
+    predictedText: formatPercent(calib.predicted_hit_rate),
+    actualText: formatPercent(calib.actual_hit_rate),
     mae: formatTokens(calib.mean_abs_error_tokens),
     trust: gap <= 0.1 ? '预测可信' : '预测偏了，以 usage 为准',
     tone: gap <= 0.1 ? 'ok' : 'warn',
@@ -67,9 +69,16 @@ const calibrationLine = computed(() => {
 
 <template>
   <div class="overview">
+    <!--
+      会话头已经说过「这个会话什么状况」，这里不再重复同一句话，
+      直接给下一步：浪费集中在哪几轮、值不值得修。
+    -->
     <section class="overview__lede">
       <p class="overview__headline">{{ headline }}</p>
       <div class="overview__facts">
+        <span class="cr-chip cr-chip--warn" v-if="topWaste.length">
+          浪费最多：第 {{ topWaste[0]!.turn.turn_number }} 轮 · {{ formatTokens(topWaste[0]!.wasted) }} tok
+        </span>
         <span class="cr-chip">{{ session.turn_count }} 轮</span>
         <span class="cr-chip cr-chip--ok">{{ session.cache_hits }} 命中</span>
         <span class="cr-chip cr-chip--danger">{{ session.cache_misses }} 未命中</span>
@@ -80,13 +89,21 @@ const calibrationLine = computed(() => {
 
     <div class="overview__grid">
       <section class="block">
-        <h3 class="block__title">最大浪费</h3>
-        <p class="block__hint">按本轮未命中 token 排序。点一行直接跳过去。</p>
+        <header class="block__head">
+          <h3 class="block__title">最大浪费</h3>
+          <p class="block__hint">按本轮未命中 token 排序。点一行直接跳过去。</p>
+        </header>
+
         <ol v-if="topWaste.length" class="waste-list">
           <li v-for="row in topWaste" :key="row.turn.turn_number">
             <button class="waste" @click="emit('openTurn', row.turn.turn_number)">
               <span class="waste__num cr-num">#{{ row.turn.turn_number }}</span>
-              <span class="waste__cause">{{ causeTerm(row.turn.cache_reason).short }}</span>
+              <span class="waste__body">
+                <span class="waste__cause">{{ causeTerm(row.turn.cache_reason).short }}</span>
+                <span class="cr-bar cr-bar--thin is-danger waste__bar">
+                  <span :style="{ width: `${Math.max(2, Math.round(row.share * 100))}%` }"></span>
+                </span>
+              </span>
               <span class="waste__tok cr-num">{{ formatTokens(row.wasted) }} tok</span>
             </button>
           </li>
@@ -97,8 +114,11 @@ const calibrationLine = computed(() => {
       </section>
 
       <section class="block">
-        <h3 class="block__title">成因画像</h3>
-        <p class="block__hint">按浪费 token 排序的聚合结果。</p>
+        <header class="block__head">
+          <h3 class="block__title">成因画像</h3>
+          <p class="block__hint">按浪费 token 排序的聚合结果。</p>
+        </header>
+
         <div v-if="worstCause" class="top-cause">
           <div class="top-cause__head">
             <span class="cr-chip cr-chip--mono cr-chip--danger">{{ worstCause.reason }}</span>
@@ -120,20 +140,33 @@ const calibrationLine = computed(() => {
       </section>
 
       <section v-if="calibrationLine" class="block">
-        <h3 class="block__title">预测 vs 实际</h3>
-        <p class="block__hint">本地模型只是预测，provider usage 才是事实。</p>
-        <dl class="pairs">
-          <div>
-            <dt>预测命中率</dt>
-            <dd class="cr-num">{{ calibrationLine.predicted }}</dd>
+        <header class="block__head">
+          <h3 class="block__title">预测 vs 实际</h3>
+          <p class="block__hint">本地模型只是预测，provider usage 才是事实。</p>
+        </header>
+
+        <!-- 两条同刻度的条：预测高估还是低估，一眼看出来 -->
+        <div class="compare">
+          <div class="compare__row">
+            <span class="compare__label">预测</span>
+            <span class="cr-bar is-accent compare__bar">
+              <span :style="{ width: `${Math.round(calibrationLine.predicted * 100)}%` }"></span>
+            </span>
+            <span class="compare__num cr-num">{{ calibrationLine.predictedText }}</span>
           </div>
-          <div>
-            <dt>实际命中率</dt>
-            <dd class="cr-num">{{ calibrationLine.actual }}</dd>
+          <div class="compare__row">
+            <span class="compare__label">实际</span>
+            <span class="cr-bar is-ok compare__bar">
+              <span :style="{ width: `${Math.round(calibrationLine.actual * 100)}%` }"></span>
+            </span>
+            <span class="compare__num cr-num">{{ calibrationLine.actualText }}</span>
           </div>
+        </div>
+
+        <dl class="cr-kv">
           <div>
             <dt>平均误差</dt>
-            <dd class="cr-num">{{ calibrationLine.mae }} tok</dd>
+            <dd>{{ calibrationLine.mae }} tok</dd>
           </div>
         </dl>
         <p class="verdict" :class="`is-${calibrationLine.tone}`">{{ calibrationLine.trust }}</p>
@@ -141,20 +174,23 @@ const calibrationLine = computed(() => {
       </section>
 
       <section v-if="cost?.enabled" class="block">
-        <h3 class="block__title">钱</h3>
-        <p class="block__hint">按部署方配置的单价估算，不是发票。</p>
-        <dl class="pairs">
+        <header class="block__head">
+          <h3 class="block__title">钱</h3>
+          <p class="block__hint">按部署方配置的单价估算，不是发票。</p>
+        </header>
+
+        <dl class="cr-kv">
           <div>
             <dt>缓存省下</dt>
-            <dd class="cr-num is-ok">{{ formatMoney(cost.session.saved, cost.pricing.currency) }}</dd>
+            <dd class="is-ok">{{ formatMoney(cost.session.saved, cost.pricing.currency) }}</dd>
           </div>
           <div>
             <dt>实际花费</dt>
-            <dd class="cr-num">{{ formatMoney(cost.session.actual, cost.pricing.currency) }}</dd>
+            <dd>{{ formatMoney(cost.session.actual, cost.pricing.currency) }}</dd>
           </div>
           <div>
             <dt>浪费</dt>
-            <dd class="cr-num is-warn">{{ formatMoney(cost.session.wasted, cost.pricing.currency) }}</dd>
+            <dd class="is-warn">{{ formatMoney(cost.session.wasted, cost.pricing.currency) }}</dd>
           </div>
         </dl>
         <button class="cr-btn cr-btn--sm" @click="emit('openTab', 'cost')">看逐轮成本</button>
@@ -175,37 +211,45 @@ const calibrationLine = computed(() => {
 .overview__lede {
   display: flex;
   flex-direction: column;
-  gap: var(--cr-space-2);
+  gap: var(--cr-space-3);
 }
 
 .overview__headline {
-  max-width: 68ch;
-  font-size: var(--cr-text-lg);
-  font-weight: 600;
-  line-height: 1.5;
+  max-width: 64ch;
+  font-size: var(--cr-text-xl);
+  font-weight: 650;
+  line-height: 1.45;
+  letter-spacing: -0.01em;
 }
 
 .overview__facts {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--cr-space-1);
+  gap: 6px;
 }
 
 .overview__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   gap: var(--cr-space-3);
-  align-items: start;
+  align-items: stretch;
 }
 
 .block {
   display: flex;
   flex-direction: column;
-  gap: var(--cr-space-2);
+  gap: var(--cr-space-3);
   padding: var(--cr-space-4);
   background: var(--cr-bg-raised);
   border: 1px solid var(--cr-border);
   border-radius: var(--cr-radius-lg);
+  box-shadow: var(--cr-shadow-sm);
+}
+
+.block__head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 
 .block__title {
@@ -235,30 +279,40 @@ const calibrationLine = computed(() => {
 
 .waste {
   display: flex;
-  align-items: baseline;
-  gap: var(--cr-space-2);
+  align-items: center;
+  gap: var(--cr-space-3);
   width: 100%;
-  padding: 6px 8px;
+  padding: 7px 8px;
   color: inherit;
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--cr-radius-sm);
   cursor: pointer;
+  transition: background var(--cr-dur-fast) var(--cr-ease),
+    border-color var(--cr-dur-fast) var(--cr-ease);
 }
 
 .waste:hover {
   background: var(--cr-bg-hover);
-  border-color: var(--cr-border);
+  border-color: var(--cr-border-subtle);
 }
 
 .waste__num {
+  flex: 0 0 34px;
   font-size: var(--cr-text-sm);
   font-weight: 700;
 }
 
-.waste__cause {
+.waste__body {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.waste__cause {
   font-size: var(--cr-text-xs);
   color: var(--cr-text-dim);
   overflow: hidden;
@@ -267,7 +321,9 @@ const calibrationLine = computed(() => {
 }
 
 .waste__tok {
+  flex: 0 0 auto;
   font-size: var(--cr-text-xs);
+  font-weight: 600;
   color: var(--cr-warn);
 }
 
@@ -281,11 +337,12 @@ const calibrationLine = computed(() => {
   display: flex;
   align-items: center;
   gap: var(--cr-space-2);
+  flex-wrap: wrap;
 }
 
 .top-cause__label {
   font-size: var(--cr-text-md);
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .top-cause__hint {
@@ -302,41 +359,50 @@ const calibrationLine = computed(() => {
   color: var(--cr-text-dim);
 }
 
-.pairs {
+.compare {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin: 0;
+  gap: 9px;
 }
 
-.pairs div {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+.compare__row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 44px;
+  align-items: center;
   gap: var(--cr-space-2);
 }
 
-.pairs dt {
+.compare__label {
   font-size: var(--cr-text-xs);
   color: var(--cr-text-dim);
 }
 
-.pairs dd {
-  margin: 0;
-  font-size: var(--cr-text-md);
+.compare__num {
+  font-size: var(--cr-text-sm);
   font-weight: 600;
+  text-align: right;
 }
 
-.is-ok {
-  color: var(--cr-ok);
-}
-
-.is-warn {
-  color: var(--cr-warn);
+.cr-bar.is-accent > span {
+  background: var(--cr-accent);
 }
 
 .verdict {
   font-size: var(--cr-text-xs);
   font-weight: 600;
+}
+
+.verdict.is-ok {
+  color: var(--cr-ok);
+}
+
+.verdict.is-warn {
+  color: var(--cr-warn);
+}
+
+@media (max-width: 960px) {
+  .overview {
+    padding: var(--cr-space-4);
+  }
 }
 </style>
