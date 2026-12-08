@@ -71,9 +71,6 @@ const calibrationLine = computed(() => {
     <section class="overview__lede">
       <p class="overview__headline">{{ headline }}</p>
       <div class="overview__facts">
-        <span class="cr-chip cr-chip--warn" v-if="topWaste.length">
-          浪费最多：第 {{ topWaste[0]!.turn.turn_number }} 轮 · {{ formatTokens(topWaste[0]!.wasted) }} tok
-        </span>
         <span class="cr-chip">{{ session.turn_count }} 轮</span>
         <span class="cr-chip cr-chip--ok">{{ session.cache_hits }} 命中</span>
         <span class="cr-chip cr-chip--danger">{{ session.cache_misses }} 未命中</span>
@@ -84,10 +81,7 @@ const calibrationLine = computed(() => {
 
     <div class="overview__grid">
       <section class="block">
-        <header class="block__head">
-          <h3 class="block__title">最大浪费</h3>
-          <p class="block__hint">按未命中 token 排序。</p>
-        </header>
+        <h3 class="block__title">最大浪费</h3>
 
         <ol v-if="topWaste.length" class="waste-list">
           <li v-for="row in topWaste" :key="row.turn.turn_number">
@@ -109,17 +103,13 @@ const calibrationLine = computed(() => {
       </section>
 
       <section class="block">
-        <header class="block__head">
-          <h3 class="block__title">成因画像</h3>
-          <p class="block__hint">按浪费 token 聚合。</p>
-        </header>
+        <h3 class="block__title">成因画像</h3>
 
         <div v-if="worstCause" class="top-cause">
           <div class="top-cause__head">
             <span class="cr-chip cr-chip--mono cr-chip--danger">{{ worstCause.reason }}</span>
             <span class="top-cause__label">{{ causeTerm(worstCause.reason).short }}</span>
           </div>
-          <p class="top-cause__hint">{{ causeTerm(worstCause.reason).hint }}</p>
           <div class="top-cause__stats">
             <span class="cr-num">{{ formatTokens(worstCause.wasted_tokens) }} tok</span>
             <span class="cr-num">{{ worstCause.turns }} 轮</span>
@@ -135,10 +125,7 @@ const calibrationLine = computed(() => {
       </section>
 
       <section v-if="calibrationLine" class="block">
-        <header class="block__head">
-          <h3 class="block__title">预测 vs 实际</h3>
-          <p class="block__hint">预测来自本地模型，实际命中看 usage。</p>
-        </header>
+        <h3 class="block__title">预测 vs 实际</h3>
 
         <!-- 两条同刻度 -->
         <div class="compare">
@@ -169,10 +156,7 @@ const calibrationLine = computed(() => {
       </section>
 
       <section v-if="cost?.enabled" class="block">
-        <header class="block__head">
-          <h3 class="block__title">钱</h3>
-          <p class="block__hint">按配置单价估算。</p>
-        </header>
+        <h3 class="block__title">钱</h3>
 
         <dl class="cr-kv">
           <div>
@@ -241,21 +225,9 @@ const calibrationLine = computed(() => {
   box-shadow: var(--cr-shadow-sm);
 }
 
-.block__head {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
 .block__title {
   font-size: var(--cr-text-md);
   font-weight: 650;
-}
-
-.block__hint {
-  font-size: var(--cr-text-xs);
-  line-height: 1.6;
-  color: var(--cr-text-dim);
 }
 
 .block .cr-btn {
@@ -338,12 +310,6 @@ const calibrationLine = computed(() => {
 .top-cause__label {
   font-size: var(--cr-text-md);
   font-weight: 650;
-}
-
-.top-cause__hint {
-  font-size: var(--cr-text-xs);
-  line-height: 1.7;
-  color: var(--cr-text-dim);
 }
 
 .top-cause__stats {

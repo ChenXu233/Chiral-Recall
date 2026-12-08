@@ -15,10 +15,6 @@ const notes = computed(() => props.plan?.plan.notes ?? []);
 const actionable = computed(() => actions.value.filter((action) => !action.blocker));
 const blocked = computed(() => actions.value.filter((action) => action.blocker));
 
-function kindLabel(kind: string): string {
-  return repairKindTerm(kind).short;
-}
-
 /**
  * plan 级 recoverable 封顶在本轮浪费上，单个动作的估算却是原始值。
  * 展示时同样封顶，原值放进 tooltip。
@@ -88,10 +84,9 @@ function actionKey(action: RepairAction, index: number): string {
             class="action"
           >
             <header class="action__head">
-              <span
-                class="cr-chip cr-chip--mono"
-                :title="`${action.kind} · ${repairKindTerm(action.kind).hint}`"
-              >{{ kindLabel(action.kind) }}</span>
+              <span class="cr-chip cr-chip--mono" :title="action.kind">
+                {{ repairKindTerm(action.kind) }}
+              </span>
               <span class="cr-chip" :class="`cr-chip--${riskTerm(action.semantic_risk).tone}`">
                 {{ riskTerm(action.semantic_risk).short }}
               </span>
@@ -104,7 +99,6 @@ function actionKey(action: RepairAction, index: number): string {
             <p class="action__summary">{{ action.summary }}</p>
             <p v-if="action.detail" class="action__detail">{{ action.detail }}</p>
             <code v-if="action.path" class="action__path">{{ action.path }}</code>
-            <p class="action__risk">{{ riskTerm(action.semantic_risk).hint }}</p>
           </article>
         </div>
       </section>
@@ -118,10 +112,9 @@ function actionKey(action: RepairAction, index: number): string {
             class="action action--blocked"
           >
             <header class="action__head">
-              <span
-                class="cr-chip cr-chip--mono"
-                :title="`${action.kind} · ${repairKindTerm(action.kind).hint}`"
-              >{{ kindLabel(action.kind) }}</span>
+              <span class="cr-chip cr-chip--mono" :title="action.kind">
+                {{ repairKindTerm(action.kind) }}
+              </span>
               <span class="cr-chip cr-chip--danger">受阻</span>
             </header>
             <p class="action__summary">{{ action.summary }}</p>
@@ -137,9 +130,7 @@ function actionKey(action: RepairAction, index: number): string {
         </ul>
       </section>
 
-      <p class="cr-note">
-        只出计划，不改请求；改写请求走优化器。可回收 token 为估算值，封顶于本轮浪费。
-      </p>
+      <p class="cr-note">只出计划，不改请求；改写走优化器。</p>
     </template>
 
     <div v-else class="cr-empty">
@@ -217,11 +208,6 @@ function actionKey(action: RepairAction, index: number): string {
   background: var(--cr-bg-sunken);
   border: 1px solid var(--cr-border-subtle);
   border-radius: var(--cr-radius-xs);
-}
-
-.action__risk {
-  font-size: var(--cr-text-2xs);
-  color: var(--cr-text-faint);
 }
 
 .action__blocker {

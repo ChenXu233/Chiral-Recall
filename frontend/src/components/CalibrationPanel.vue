@@ -37,9 +37,9 @@ function biasTone(value: number): string {
 
 const biasWords = computed(() => {
   const value = props.calibration?.bias_tokens ?? 0;
-  if (value > 50) return '预测偏高：本地模型高估命中。';
-  if (value < -50) return '预测偏低：实际命中多于预测。';
-  return '预测基本无偏。';
+  if (value > 50) return '预测偏高';
+  if (value < -50) return '预测偏低';
+  return '无偏';
 });
 </script>
 
@@ -123,15 +123,6 @@ const biasWords = computed(() => {
           <p v-if="alignment.length === 0" class="cr-muted">命中样本不足，推不出 block 大小。</p>
         </div>
       </section>
-
-      <section v-if="calibration.hints?.length" class="cr-section">
-        <h3 class="cr-section__title">提示</h3>
-        <ul class="hints">
-          <li v-for="hint in calibration.hints" :key="hint">{{ hint }}</li>
-        </ul>
-      </section>
-
-      <p class="cr-note">预测来自本地缓存单元模型；以 provider usage 为准，误差大时预测不可信。</p>
     </template>
 
     <div v-else class="cr-empty">
@@ -206,12 +197,6 @@ const biasWords = computed(() => {
 .candidate__share {
   width: 42px;
   text-align: right;
-  color: var(--cr-text-dim);
-}
-
-.hints {
-  font-size: var(--cr-text-sm);
-  line-height: 1.9;
   color: var(--cr-text-dim);
 }
 </style>

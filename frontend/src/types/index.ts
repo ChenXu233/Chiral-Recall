@@ -104,7 +104,6 @@ export interface Calibration {
   block_alignment?: Record<string, number>;
   suggested_block?: number;
   suggested_block_share?: number;
-  hints?: string[];
 }
 
 export interface CostBreakdown {

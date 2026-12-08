@@ -56,7 +56,6 @@ const {
 interface TabDef {
   id: TabId;
   label: string;
-  hint: string;
   /** 数据未到时置灰，位置不动。 */
   ready: boolean;
   /** 置灰原因 */
@@ -71,62 +70,53 @@ const tabs = computed<TabDef[]>(() => {
     {
       id: 'overview',
       label: '概览',
-      hint: '会话状态、浪费分布、下一步去向',
       ready: true,
     },
     {
       id: 'causes',
       label: '成因',
-      hint: '按浪费 token 排序的成因',
       ready: !!causeSummary.value,
       blocker: '无可排名的轮次',
     },
     {
       id: 'repair',
       label: '怎么修',
-      hint: '本轮可执行的修复与回收量',
       ready: !!repairPlan.value,
       blocker: needTurn ?? '无修复计划：缺请求体或 usage',
     },
     {
       id: 'prompt',
       label: 'prompt 变化',
-      hint: '模型可见 prompt 的最早分歧点',
       ready: !!promptDiff.value,
       blocker: needTurn ?? '无 prompt 对比',
     },
     {
       id: 'raw',
       label: '字节 diff',
-      hint: '原始 JSON 字节 diff',
       ready: hasTurn,
       blocker: needTurn,
     },
     {
       id: 'optimizer',
       label: '优化器',
-      hint: 'S1 / S2 试算，不发上游请求',
       ready: hasTurn,
       blocker: needTurn,
     },
     {
       id: 'calibration',
       label: '准确性',
-      hint: '本地预测与 provider 实测的误差',
       ready: !!calibration.value && calibration.value.observed_turns > 0,
       blocker: '无带 usage 的轮次',
     },
     {
       id: 'rule',
       label: '缓存规则',
-      hint: 'provider 的缓存切分与保留期',
       ready: !!cacheRule.value,
       blocker: '轮次不足，无法反推',
     },
     {
       id: 'cost',
       label: '花费',
-      hint: '按配置单价估算',
       ready: !!cost.value?.enabled,
       blocker: '未配置 PRICE_*',
     },
@@ -138,10 +128,6 @@ const currentTab = computed(() => {
   const found = tabs.value.find((tab) => tab.id === activeTab.value && tab.ready);
   return found ? found.id : 'overview';
 });
-
-const activeTabDef = computed(() => tabs.value.find((tab) => tab.id === currentTab.value) ?? null);
-
-const activeHint = computed(() => activeTabDef.value?.hint ?? '');
 
 const orderedTurns = computed(() => [...turns.value].sort((a, b) => a.turn_number - b.turn_number));
 
@@ -252,7 +238,7 @@ async function openTurn(turnNumber: number): Promise<void> {
       </div>
 
       <div class="topbar__actions">
-        <label class="live" :class="{ 'is-on': live }" :title="live ? 'SSE 已连接' : '打开后自动接收新轮次'">
+        <label class="live" :class="{ 'is-on': live }">
           <input v-model="live" type="checkbox" />
           <span class="live__dot" aria-hidden="true"></span>
           <span>实时</span>
@@ -276,11 +262,7 @@ async function openTurn(turnNumber: number): Promise<void> {
       <main class="workspace">
         <div v-if="sessionsError" class="banner banner--error">{{ sessionsError }}</div>
 
-        <EmptyState
-          v-if="!sessionDetail"
-          step="选一个会话"
-          title="还没有选中会话"
-        >
+        <EmptyState v-if="!sessionDetail" step="选一个会话" title="还没有选中会话">
           <ol class="steps">
             <li>
               把客户端 <code>base_url</code> 指向本代理（默认
@@ -289,9 +271,6 @@ async function openTurn(turnNumber: number): Promise<void> {
             <li>左侧出现会话后点进去。</li>
             <li>点某一轮，右侧给出成因、prompt 变化与修复建议。</li>
           </ol>
-          <p class="prose prose--dim">
-            命中以 provider 返回的 usage 为准；本地预测与实际有出入时，界面显示误差。
-          </p>
         </EmptyState>
 
         <template v-else-if="session">
@@ -304,7 +283,7 @@ async function openTurn(turnNumber: number): Promise<void> {
               <div class="session-head__meta">
                 <span class="cr-chip cr-chip--accent">{{ session.provider }}</span>
                 <span class="cr-chip cr-chip--mono">{{ session.model }}</span>
-                <span v-if="clientChip" class="cr-chip" :class="`cr-chip--${clientChip.tone}`" :title="clientChip.hint">
+                <span v-if="clientChip" class="cr-chip" :class="`cr-chip--${clientChip.tone}`">
                   {{ clientChip.short }}
                 </span>
                 <span class="session-head__when">更新于 {{ formatAgo(session.updated_at) }}</span>
@@ -376,7 +355,6 @@ async function openTurn(turnNumber: number): Promise<void> {
               <div class="turns-col__head">
                 <span class="turns-col__title">轮次</span>
                 <span class="turns-col__count cr-num">{{ turns.length }}</span>
-                <span class="turns-col__hint">最新在上</span>
               </div>
               <TurnList
                 :turns="turns"
@@ -394,7 +372,7 @@ async function openTurn(turnNumber: number): Promise<void> {
                     class="tab"
                     :class="{ 'is-active': currentTab === tab.id, 'is-disabled': !tab.ready }"
                     :disabled="!tab.ready"
-                    :title="tab.ready ? tab.hint : tab.blocker"
+                    :title="tab.ready ? undefined : tab.blocker"
                     :aria-current="currentTab === tab.id"
                     @click="activeTab = tab.id"
                   >
@@ -405,7 +383,7 @@ async function openTurn(turnNumber: number): Promise<void> {
                 <div class="tabs__nav">
                   <span v-if="selectedTurn" class="tabs__turn">
                     <span class="tabs__turn-label">第 <b class="cr-num">{{ selectedTurn.turn_number }}</b> 轮</span>
-                    <span v-if="promptDiff" class="cr-chip cr-chip--mono" :title="promptKindTerm(promptDiff.kind).hint">
+                    <span v-if="promptDiff" class="cr-chip cr-chip--mono">
                       {{ promptKindTerm(promptDiff.kind).short }}
                     </span>
                   </span>
@@ -414,22 +392,18 @@ async function openTurn(turnNumber: number): Promise<void> {
                     <button
                       class="cr-btn cr-btn--ghost cr-btn--icon"
                       :disabled="!canStepBack"
-                      title="上一轮"
                       aria-label="上一轮"
                       @click="dash.stepTurn(-1)"
                     >‹</button>
                     <button
                       class="cr-btn cr-btn--ghost cr-btn--icon"
                       :disabled="!canStepForward"
-                      title="下一轮"
                       aria-label="下一轮"
                       @click="dash.stepTurn(1)"
                     >›</button>
                   </div>
                 </div>
               </nav>
-
-              <p class="tabs__hint">{{ activeHint }}</p>
 
               <div class="panel">
                 <div v-if="loadingSession || loadingTurn" class="panel__loading">
@@ -465,7 +439,7 @@ async function openTurn(turnNumber: number): Promise<void> {
                     <DiffViewer
                       :diff="diff"
                       :loading="false"
-                      empty-hint="本轮无字节 diff。"
+                      empty-text="本轮无字节 diff。"
                     />
                   </div>
 
@@ -881,12 +855,6 @@ async function openTurn(turnNumber: number): Promise<void> {
   border-radius: var(--cr-radius-pill);
 }
 
-.turns-col__hint {
-  margin-left: auto;
-  font-size: var(--cr-text-2xs);
-  color: var(--cr-text-faint);
-}
-
 .detail {
   display: flex;
   flex: 1;
@@ -995,14 +963,6 @@ async function openTurn(turnNumber: number): Promise<void> {
   gap: 2px;
 }
 
-.tabs__hint {
-  padding: 8px var(--cr-space-5);
-  font-size: var(--cr-text-xs);
-  color: var(--cr-text-faint);
-  background: var(--cr-bg);
-  border-bottom: 1px solid var(--cr-border-subtle);
-}
-
 .panel {
   display: flex;
   flex: 1;
@@ -1050,24 +1010,6 @@ async function openTurn(turnNumber: number): Promise<void> {
 }
 
 /* ---------- 首次引导 ---------- */
-.prose {
-  max-width: 62ch;
-  margin-bottom: var(--cr-space-3);
-  font-size: var(--cr-text-base);
-  line-height: 1.8;
-  color: var(--cr-text-dim);
-}
-
-.prose strong {
-  color: var(--cr-text);
-}
-
-.prose--dim {
-  margin-top: var(--cr-space-4);
-  font-size: var(--cr-text-sm);
-}
-
-.prose code,
 .steps code {
   padding: 1px 5px;
   font-size: 0.92em;
@@ -1141,9 +1083,6 @@ async function openTurn(turnNumber: number): Promise<void> {
     padding: 0 var(--cr-space-2);
   }
 
-  .tabs__hint {
-    padding: 7px var(--cr-space-4);
-  }
 }
 
 @media (max-width: 560px) {

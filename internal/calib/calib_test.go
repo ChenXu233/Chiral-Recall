@@ -64,9 +64,6 @@ func TestSummarizeCalibration(t *testing.T) {
 	if stats.SuggestedBlock != 0 {
 		t.Fatalf("fewer than five observed hits must not suggest a block size, got %d", stats.SuggestedBlock)
 	}
-	if len(stats.Hints) == 0 {
-		t.Fatal("expected a hint about missing usage")
-	}
 }
 
 func TestSuggestedBlockSize(t *testing.T) {

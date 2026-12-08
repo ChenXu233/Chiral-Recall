@@ -606,10 +606,6 @@ definitions:
         type: integer
       suggested_block_share:
         type: number
-      hints:
-        type: array
-        items:
-          type: string
   promptdiff.Divergence:
     type: object
     properties:

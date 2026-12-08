@@ -5,7 +5,7 @@ import type { DiffResult } from '../types';
 const props = defineProps<{
   diff: DiffResult | null;
   loading: boolean;
-  emptyHint?: string;
+  emptyText?: string;
 }>();
 
 const lines = computed(() => (props.diff?.raw ?? '').split('\n'));
@@ -27,16 +27,8 @@ function kindOf(line: string): string {
     <template v-else-if="diff">
       <div class="diff__head">
         <span class="cr-chip cr-chip--accent cr-chip--mono">{{ diff.diff_type }}</span>
-        <span
-          v-if="diff.optimizable === true"
-          class="cr-chip cr-chip--ok"
-          title="优化器可修复"
-        >可优化</span>
-        <span
-          v-else-if="diff.optimizable === false"
-          class="cr-chip"
-          title="不可自动优化"
-        >不可优化</span>
+        <span v-if="diff.optimizable === true" class="cr-chip cr-chip--ok">可优化</span>
+        <span v-else-if="diff.optimizable === false" class="cr-chip">不可优化</span>
         <span v-if="diff.diff_type === 'unknown'" class="cr-chip cr-chip--warn">未分类</span>
 
         <span v-if="diff.stats" class="diff__stats cr-num">
@@ -55,7 +47,7 @@ function kindOf(line: string): string {
     </template>
 
     <div v-else class="cr-placeholder">
-      {{ emptyHint ?? '先选一轮。' }}
+      {{ emptyText ?? '先选一轮。' }}
     </div>
   </div>
 </template>

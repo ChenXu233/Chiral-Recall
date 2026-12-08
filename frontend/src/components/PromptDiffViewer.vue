@@ -6,20 +6,6 @@ defineProps<{
   diff: PromptDiffResult | null;
   loading: boolean;
 }>();
-
-const EXPLAIN: Record<string, string> = {
-  append_only: '上一轮 prompt 是本轮前缀，本应命中；未命中则在 provider 侧。',
-  identical: '逐字节相同；未命中只能是 TTL 到期、未落盘或路由换节点。',
-  http_only: '模型可见 prompt 相同，仅顶层 JSON 布局不同，不是缓存键。',
-  suffix_changed: '变化在末尾，前缀仍可复用。',
-  mid_history_changed: '变化在历史消息中段，其后全部失效。',
-  system_changed: 'system 消息被改写，整个前缀失效。',
-  tools_order_changed: '工具定义顺序变化，顺序也是缓存键。',
-  tools_definition_changed: '工具定义内容变化。',
-  model_changed: '会话切换 model，缓存不跨模型共享。',
-  cache_control_changed: 'cache_control 的位置或数量变化。',
-  first_turn: '会话第一轮，无上一轮可比。',
-};
 </script>
 
 <template>
@@ -38,10 +24,6 @@ const EXPLAIN: Record<string, string> = {
             {{ diff.raw_equal ? '字节相同' : '字节不同' }}
           </span>
         </div>
-
-        <p class="explain">
-          {{ EXPLAIN[diff.kind] ?? promptKindTerm(diff.kind).hint }}
-        </p>
 
         <div v-if="diff.first_divergence" class="divergence">
           <div class="divergence__bar">
@@ -99,16 +81,6 @@ const EXPLAIN: Record<string, string> = {
 .head__label {
   font-size: var(--cr-text-md);
   font-weight: 600;
-}
-
-.explain {
-  padding: 10px 12px;
-  font-size: var(--cr-text-sm);
-  line-height: 1.75;
-  color: var(--cr-text-dim);
-  background: var(--cr-bg-sunken);
-  border: 1px solid var(--cr-border-subtle);
-  border-radius: var(--cr-radius-sm);
 }
 
 .divergence {

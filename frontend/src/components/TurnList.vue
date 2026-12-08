@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { Turn } from '../types';
-import { causeTerm, hitVerdict, promptKindTerm, unitKindLabel } from '../lib/labels';
+import { causeTerm, hitVerdict } from '../lib/labels';
 import { formatTokens } from '../lib/format';
 
 const props = defineProps<{
@@ -27,20 +27,11 @@ function hasUsage(turn: Turn): boolean {
 }
 
 function tooltip(turn: Turn): string {
-  const lines = [
-    `#${turn.turn_number} · ${hitVerdict(turn).short}`,
-    `成因：${causeTerm(turn.cache_reason).hint}`,
-  ];
-  if (turn.prompt_diff_kind) lines.push(`prompt diff：${promptKindTerm(turn.prompt_diff_kind).hint}`);
+  const lines: string[] = [];
+  if (turn.prompt_diff_kind) lines.push(`prompt diff：${turn.prompt_diff_kind}`);
   if (turn.provider_cache_miss_reason) lines.push(`provider 自述：${turn.provider_cache_miss_reason}`);
-  if (turn.predicted_unit_kind) lines.push(`预测单元：${unitKindLabel(turn.predicted_unit_kind)}`);
+  if (turn.predicted_unit_kind) lines.push(`预测单元：${turn.predicted_unit_kind}`);
   return lines.join('\n');
-}
-
-/** 成因与结论同词时不重复。 */
-function showCauseHint(turn: Turn): boolean {
-  const cause = causeTerm(turn.cache_reason).short;
-  return cause !== '—' && cause !== hitVerdict(turn).short;
 }
 
 function toneClass(tone: string): string {
@@ -55,7 +46,7 @@ function toneClass(tone: string): string {
       :key="turn.turn_number"
       class="turn"
       :class="{ 'is-selected': turn.turn_number === selectedTurn }"
-      :title="tooltip(turn)"
+      :title="tooltip(turn) || undefined"
       @click="emit('select', turn.turn_number)"
     >
       <div class="turn__head">
@@ -73,9 +64,6 @@ function toneClass(tone: string): string {
         <span class="cr-chip cr-chip--mono" :class="toneClass(causeTerm(turn.cache_reason).tone)">
           {{ turn.cache_reason ?? 'no cause' }}
         </span>
-        <span v-if="showCauseHint(turn)" class="turn__cause-hint">
-          {{ causeTerm(turn.cache_reason).short }}
-        </span>
       </div>
 
       <!-- 实际来自 usage，预测来自本地模型：分开摆，不并成一行 -->
@@ -85,11 +73,9 @@ function toneClass(tone: string): string {
           <span class="cr-faint">/</span>
           <span class="cr-num">{{ formatTokens(turn.token_usage?.input_tokens) }}</span>
         </span>
-        <span
-          v-if="turn.predicted_hit_tokens"
-          class="turn__pred cr-num"
-          title="本地模型预测，以 usage 为准"
-        >预测 {{ formatTokens(turn.predicted_hit_tokens) }}</span>
+        <span v-if="turn.predicted_hit_tokens" class="turn__pred cr-num">
+          预测 {{ formatTokens(turn.predicted_hit_tokens) }}
+        </span>
       </div>
 
       <span v-if="hasUsage(turn)" class="cr-bar cr-bar--thin turn__bar" :class="toneClass(hitVerdict(turn).tone)">
@@ -239,14 +225,6 @@ function toneClass(tone: string): string {
 
 .turn__cause .cr-chip.is-neutral {
   color: var(--cr-text-dim);
-}
-
-.turn__cause-hint {
-  font-size: var(--cr-text-2xs);
-  color: var(--cr-text-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .turn__tokens {
