@@ -173,6 +173,12 @@ const partialTurns = computed(
   () => turns.value.filter((turn) => turn.cache_hit === true && (turn.token_usage?.cached_input_tokens ?? 0) < (turn.token_usage?.input_tokens ?? 0)).length,
 );
 
+/**
+ * 完整命中轮数。后端的 cache_hits 把「部分命中」也算在命中里，
+ * 分布条如果直接用 cache_hits 再加一次 partial，加起来会超过总轮数。
+ */
+const fullHits = computed(() => Math.max((session.value?.cache_hits ?? 0) - partialTurns.value, 0));
+
 const hitTone = computed(() => {
   const rate = hitRate.value;
   if (rate === null) return 'faint';
@@ -329,14 +335,14 @@ async function openTurn(turnNumber: number): Promise<void> {
 
               <div class="headline__main">
                 <p class="headline__text">{{ sessionVerdict }}</p>
-                <div class="cr-stack" role="img" :aria-label="`命中 ${session.cache_hits} 轮，部分命中 ${partialTurns} 轮，未命中 ${session.cache_misses} 轮，无数据 ${session.cache_unknown} 轮`">
-                  <span v-if="session.cache_hits" class="is-ok" :style="{ width: turnShare(session.cache_hits) }"></span>
+                <div class="cr-stack" role="img" :aria-label="`完整命中 ${fullHits} 轮，部分命中 ${partialTurns} 轮，未命中 ${session.cache_misses} 轮，无数据 ${session.cache_unknown} 轮`">
+                  <span v-if="fullHits" class="is-ok" :style="{ width: turnShare(fullHits) }"></span>
                   <span v-if="partialTurns" class="is-warn" :style="{ width: turnShare(partialTurns) }"></span>
                   <span v-if="session.cache_misses" class="is-danger" :style="{ width: turnShare(session.cache_misses) }"></span>
                   <span v-if="session.cache_unknown" class="is-faint" :style="{ width: turnShare(session.cache_unknown) }"></span>
                 </div>
                 <div class="legend">
-                  <span><i class="cr-dot is-ok"></i>{{ session.cache_hits }} 命中</span>
+                  <span><i class="cr-dot is-ok"></i>{{ fullHits }} 命中</span>
                   <span><i class="cr-dot is-warn"></i>{{ partialTurns }} 部分命中</span>
                   <span><i class="cr-dot is-danger"></i>{{ session.cache_misses }} 未命中</span>
                   <span v-if="session.cache_unknown"><i class="cr-dot"></i>{{ session.cache_unknown }} 无 usage</span>
@@ -733,8 +739,8 @@ async function openTurn(turnNumber: number): Promise<void> {
   position: relative;
   display: grid;
   place-items: center;
-  width: 76px;
-  height: 76px;
+  width: 62px;
+  height: 62px;
 }
 
 .dial svg {
@@ -806,8 +812,9 @@ async function openTurn(turnNumber: number): Promise<void> {
 
 .facts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(104px, auto));
-  gap: var(--cr-space-4) var(--cr-space-6);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(84px, auto);
+  gap: 0 var(--cr-space-6);
   margin: 0;
   padding-left: var(--cr-space-5);
   border-left: 1px solid var(--cr-border-subtle);
@@ -817,6 +824,7 @@ async function openTurn(turnNumber: number): Promise<void> {
   font-size: var(--cr-text-2xs);
   font-weight: 600;
   color: var(--cr-text-faint);
+  white-space: nowrap;
 }
 
 .facts dd {
@@ -1092,7 +1100,7 @@ async function openTurn(turnNumber: number): Promise<void> {
 }
 
 /* ---------- 中等宽度：会话头三段挤不下就换行 ---------- */
-@media (max-width: 1240px) {
+@media (max-width: 1320px) {
   .headline {
     grid-template-columns: auto minmax(0, 1fr);
     gap: var(--cr-space-4);
@@ -1100,6 +1108,9 @@ async function openTurn(turnNumber: number): Promise<void> {
 
   .facts {
     grid-column: 1 / -1;
+    grid-auto-flow: row;
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+    gap: var(--cr-space-3) var(--cr-space-5);
     padding-top: var(--cr-space-3);
     padding-left: 0;
     border-top: 1px solid var(--cr-border-subtle);
