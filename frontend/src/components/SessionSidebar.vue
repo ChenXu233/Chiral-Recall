@@ -365,9 +365,13 @@ function tone(rate: number | null): string {
  * 折中成一条横向滑动的会话带——信息还在，只占一条。
  */
 @media (max-width: 960px) {
+  /*
+   * 窄窗口下侧栏变成一条横向会话带。max-height 必须够放下「搜索 + 排序 + 一张卡」，
+   * 否则列表会溢出压到下面的会话头上（原来 178px 就会压住会话 id 那一行）。
+   */
   .sidebar {
     height: auto;
-    max-height: 178px;
+    max-height: none;
     border-right: none;
     border-bottom: 1px solid var(--cr-border);
   }
