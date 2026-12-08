@@ -142,7 +142,7 @@ const ttlLabel = computed(() => {
 
 <style scoped>
 .rule {
-  padding: var(--cr-space-4);
+  padding: var(--cr-space-5);
 }
 
 .rule .cr-kpis {
