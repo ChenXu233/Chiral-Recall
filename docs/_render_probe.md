@@ -1,7 +1,12 @@
-![rel-mark](docs/logo/logo-mark.svg)
-
-<img src="docs/logo/logo-mark.svg" width="72" alt="rel">
-
 <p align="center">
-  <img src="docs/logo/logo-lockup.svg" width="320" alt="lockup">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/logo-lockup-dark.svg">
+    <img src="docs/logo/logo-lockup.svg" width="320" alt="lockup">
+  </picture>
 </p>
+
+<div align="center"><b>div align center</b></div>
+
+<br>
+
+<details><summary>折叠</summary>内容</details>
