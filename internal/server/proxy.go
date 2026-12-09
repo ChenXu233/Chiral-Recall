@@ -20,6 +20,7 @@ import (
 	"github.com/ChenXu233/Chiral-Recall/internal/cacheunit"
 	"github.com/ChenXu233/Chiral-Recall/internal/cause"
 	"github.com/ChenXu233/Chiral-Recall/internal/clientid"
+	"github.com/ChenXu233/Chiral-Recall/internal/dataset"
 	"github.com/ChenXu233/Chiral-Recall/internal/diff"
 	"github.com/ChenXu233/Chiral-Recall/internal/identity"
 	"github.com/ChenXu233/Chiral-Recall/internal/optimizer"
@@ -43,11 +44,18 @@ type Proxy struct {
 	optimizer        *optimizer.Optimizer
 	units            *cacheunit.Model
 	rules            *ruleCache
+	recorder         *dataset.Recorder
 	events           *EventHub
 	identityProvider identity.Provider
 	config           ProxyConfig
 	client           *http.Client
 	backfill         sync.WaitGroup
+}
+
+// SetRecorder installs the local training-data recorder. A nil recorder (the
+// default) keeps recording off: no file is opened and no check runs.
+func (p *Proxy) SetRecorder(recorder *dataset.Recorder) {
+	p.recorder = recorder
 }
 
 // ProxyConfig holds the configuration for the proxy.
@@ -281,6 +289,7 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 
 	streaming := req.Stream || acceptsEventStream(r.Header)
+	status := resp.StatusCode
 	var fullResponse []byte
 	if streaming {
 		fullResponse = RelayStream(w, resp)
@@ -303,6 +312,7 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		provider:          provider,
 		model:             req.Model,
 		rawBody:           rawBodyOrNil(body),
+		request:           req,
 		forwardBody:       forwardBody,
 		sentBody:          sentBody,
 		identityInjection: injection,
@@ -316,6 +326,7 @@ func (p *Proxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		optimizerMode:     optimizerMode,
 		optimizerReason:   optimizerReason,
 		diffType:          diffType,
+		status:            status,
 		streaming:         streaming,
 		simulatedHit:      simulatedHit,
 	}
@@ -483,6 +494,7 @@ type turnBackfill struct {
 	provider          string
 	model             string
 	rawBody           []byte
+	request           *types.Request
 	forwardBody       []byte
 	sentBody          []byte
 	response          []byte
@@ -495,6 +507,7 @@ type turnBackfill struct {
 	optimizerMode     string
 	optimizerReason   string
 	diffType          string
+	status            int
 	streaming         bool
 	simulatedHit      bool
 	identityInjection identity.Injection
@@ -584,6 +597,40 @@ func (p *Proxy) backfillTurn(in turnBackfill) {
 		log.Printf("append turn %s: %v", turn.ID, err)
 	} else if p.events != nil {
 		p.events.Publish(Event{SessionID: turn.SessionID, Turn: turn})
+	}
+
+	p.recordDataset(in, res.Usage, previous)
+}
+
+// recordDataset offers the completed turn to the training-data recorder. The
+// request here is what the model actually saw: an optimizer rewrite is a
+// separate field and makes the turn ineligible inside the recorder, so the
+// decoded client body is the right source.
+func (p *Proxy) recordDataset(in turnBackfill, u *types.Usage, previous *parentRequest) {
+	if p.recorder == nil {
+		return
+	}
+	turn := dataset.Turn{
+		SessionID:     in.sessionID,
+		TurnNumber:    in.turnNumber,
+		Provider:      in.provider,
+		Model:         in.model,
+		Status:        in.status,
+		Request:       in.request,
+		Reply:         dataset.ExtractReplyOrEmpty(in.provider, in.response, in.streaming),
+		Usage:         u,
+		OptimizerMode: in.optimizerMode,
+	}
+	if previous != nil {
+		turn.Previous = previous.req
+	}
+	reason, err := p.recorder.Record(turn)
+	if err != nil {
+		log.Printf("dataset record %s/%d: %v", in.sessionID, in.turnNumber, err)
+		return
+	}
+	if reason != "" && reason != dataset.SkipDisabled {
+		log.Printf("dataset skip %s/%d: %s", in.sessionID, in.turnNumber, reason)
 	}
 }
 
