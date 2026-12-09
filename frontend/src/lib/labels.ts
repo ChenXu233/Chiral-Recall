@@ -80,6 +80,7 @@ export function unitKindLabel(kind: string | null | undefined): string {
     output_end: '输出结尾单元',
     common_prefix: '公共前缀单元',
     fixed_interval: '固定间隔单元',
+    unknown: '未归类',
   };
   return map[kind] ?? kind.replace(/_/g, ' ');
 }
