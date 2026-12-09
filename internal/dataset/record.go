@@ -60,17 +60,22 @@ type Record struct {
 
 // Turn is what one completed request contributes to a chain.
 type Turn struct {
-	SessionID     string
-	TurnNumber    int
-	Provider      string
-	Model         string
-	Status        int
-	Request       *types.Request // the request as the model saw it
-	Previous      *types.Request // previous turn of the same session, nil for the first
-	Reply         Reply
-	Usage         *types.Usage
-	OptimizerMode string
-	At            time.Time
+	SessionID  string
+	TurnNumber int
+	Provider   string
+	Model      string
+	Status     int
+	Request    *types.Request // the request as the model saw it
+	Previous   *types.Request // previous turn of the same session, nil for the first
+	// Prompt and PreviousPrompt are the append-friendly renderings the caller
+	// already computed for its own cache work. When set they replace rendering
+	// the request again.
+	Prompt         []byte
+	PreviousPrompt []byte
+	Reply          Reply
+	Usage          *types.Usage
+	OptimizerMode  string
+	At             time.Time
 }
 
 // chain is the per-session state that decides whether a sequence is still
@@ -165,7 +170,7 @@ func (r *Recorder) Record(turn Turn) (string, error) {
 	// A rewrite is not fatal: each sample carries its own full conversation, so
 	// the turns that continue from the rewritten point are still readable. Only
 	// this turn is dropped.
-	if turn.Previous != nil && !appendOnly(turn.Request, turn.Previous) {
+	if turn.Previous != nil && !appendOnly(turn) {
 		return SkipNotAppendOnly, nil
 	}
 
@@ -338,11 +343,16 @@ func arguments(raw string) string {
 	return raw
 }
 
-// appendOnly reports whether the new request extends the previous one without
+// appendOnly reports whether the turn extends the previous one without
 // rewriting it: the previous prompt text must still be a prefix.
-func appendOnly(current, previous *types.Request) bool {
-	next := promptText(current)
-	prev := promptText(previous)
+func appendOnly(turn Turn) bool {
+	next, prev := turn.Prompt, turn.PreviousPrompt
+	if len(next) == 0 {
+		next = promptText(turn.Request)
+	}
+	if len(prev) == 0 {
+		prev = promptText(turn.Previous)
+	}
 	if len(prev) == 0 || len(next) <= len(prev) {
 		return false
 	}

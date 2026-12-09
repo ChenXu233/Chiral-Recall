@@ -620,9 +620,11 @@ func (p *Proxy) recordDataset(in turnBackfill, u *types.Usage, previous *parentR
 		Reply:         dataset.ExtractReplyOrEmpty(in.provider, in.response, in.streaming),
 		Usage:         u,
 		OptimizerMode: in.optimizerMode,
+		Prompt:        in.prompt,
 	}
 	if previous != nil {
 		turn.Previous = previous.req
+		turn.PreviousPrompt = previous.prompt
 	}
 	reason, err := p.recorder.Record(turn)
 	if err != nil {
