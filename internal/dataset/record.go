@@ -361,10 +361,10 @@ func thinkingMode(req *types.Request, reply Reply) bool {
 	}
 	if req != nil {
 		for _, param := range req.Params {
-			value := strings.TrimSpace(string(param.Value))
+			value := strings.Trim(strings.TrimSpace(string(param.Value)), `"`)
 			switch param.Key {
 			case "reasoning_effort", "reasoning":
-				if value != "" && value != "null" && value != `""` && value != "none" && value != "minimal" {
+				if value != "" && value != "null" && value != "none" && value != "minimal" {
 					return true
 				}
 			case "thinking":
