@@ -13,6 +13,7 @@ type Request struct {
 	Tools      []Tool
 	ToolChoice json.RawMessage // preserved bytes
 	Params     []Param         // ordered key-value pairs
+	KeyOrder   []string        // top-level keys in the order they arrived
 	Raw        json.RawMessage // original request bytes — truth for diff
 	Stream     bool            // parsed from the top-level "stream" field
 }
