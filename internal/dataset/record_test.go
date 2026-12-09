@@ -152,6 +152,33 @@ func TestRecordSkipsNonAppendOnlyTurn(t *testing.T) {
 	}
 }
 
+func TestRecordKeepsChainAfterRewrite(t *testing.T) {
+	dir := t.TempDir()
+	recorder := NewRecorder(dir)
+
+	first := req("gpt-4o", userMessage("原始问题"))
+	if reason, _ := recorder.Record(Turn{SessionID: "sess_e", TurnNumber: 1, Provider: "openai", Model: "gpt-4o", Request: first, Reply: Reply{Content: "答一"}}); reason != "" {
+		t.Fatalf("first turn should be recorded, got %q", reason)
+	}
+
+	// Edited history: this turn is dropped, the chain stays usable.
+	edited := req("gpt-4o", userMessage("改过的问题"))
+	if reason, _ := recorder.Record(Turn{SessionID: "sess_e", TurnNumber: 2, Provider: "openai", Model: "gpt-4o", Request: edited, Previous: first, Reply: Reply{Content: "答二"}}); reason != SkipNotAppendOnly {
+		t.Fatalf("expected %s, got %q", SkipNotAppendOnly, reason)
+	}
+
+	// Appending from the rewritten point is still a faithful sample: it carries
+	// its own full conversation.
+	next := req("gpt-4o", userMessage("改过的问题"), assistantMessageOf("答二"), userMessage("再问"))
+	if reason, _ := recorder.Record(Turn{SessionID: "sess_e", TurnNumber: 3, Provider: "openai", Model: "gpt-4o", Request: next, Previous: edited, Reply: Reply{Content: "答三"}}); reason != "" {
+		t.Fatalf("continuation after a rewrite should be recorded, got %q", reason)
+	}
+
+	if got := len(readSamples(t, dir, "sess_e")); got != 2 {
+		t.Fatalf("expected 2 samples (turn 1 and 3), got %d", got)
+	}
+}
+
 func TestRecordSkipsByRule(t *testing.T) {
 	cases := []struct {
 		name string

@@ -1,9 +1,14 @@
 // Package dataset turns proxy traffic into local training data. It is off by
 // default and, when on, keeps only clean sequences: one model per chain, one
 // thinking mode per chain, append-only history, no optimizer rewrite, a
-// complete assistant reply. Anything else is skipped and the chain is marked
-// dirty so later turns of the same conversation are skipped too — a sample
-// stitched from a broken chain teaches the model the wrong thing.
+// complete assistant reply.
+//
+// Two kinds of rejection, because they age differently. Switching model or
+// thinking mode breaks everything after it — those settings are not in the
+// recorded messages, so a chain that changed them no longer describes one
+// model's behaviour and the session is poisoned from that point on. A rewritten
+// history or a dropped turn does not: every sample carries its own full
+// conversation, so the next turn that appends cleanly is still readable.
 package dataset
 
 import (
@@ -119,12 +124,6 @@ func (r *Recorder) Record(turn Turn) (string, error) {
 	if turn.Request == nil {
 		return SkipNoRequest, nil
 	}
-	if turn.Reply.Empty() {
-		return SkipEmptyReply, nil
-	}
-	if truncated(turn.Reply.FinishReason) {
-		return SkipTruncated, nil
-	}
 	if turn.Model == "" {
 		return SkipNoModel, nil
 	}
@@ -140,28 +139,39 @@ func (r *Recorder) Record(turn Turn) (string, error) {
 	if state.broken != "" {
 		return SkipChainBroken + ":" + state.broken, nil
 	}
+
+	// Model and thinking mode are observed on every turn, including the ones
+	// dropped further down: switching either one breaks the chain even if that
+	// particular turn never becomes a sample, because its reply lands in the
+	// history of every later turn.
+	reasoning := thinkingMode(turn.Request, turn.Reply)
 	if state.model != "" && state.model != turn.Model {
 		state.broken = SkipModelChanged
 		return SkipModelChanged, nil
 	}
-	reasoning := thinkingMode(turn.Request, turn.Reply)
 	if state.model != "" && state.reasoning != reasoning {
 		state.broken = SkipReasoningChanged
 		return SkipReasoningChanged, nil
 	}
-	if turn.Previous != nil {
-		if !appendOnly(turn.Request, turn.Previous) {
-			state.broken = SkipNotAppendOnly
-			return SkipNotAppendOnly, nil
-		}
-	}
-
-	record := buildRecord(turn, now)
-	if err := r.append(record); err != nil {
-		return "", err
-	}
 	state.model = turn.Model
 	state.reasoning = reasoning
+
+	if turn.Reply.Empty() {
+		return SkipEmptyReply, nil
+	}
+	if truncated(turn.Reply.FinishReason) {
+		return SkipTruncated, nil
+	}
+	// A rewrite is not fatal: each sample carries its own full conversation, so
+	// the turns that continue from the rewritten point are still readable. Only
+	// this turn is dropped.
+	if turn.Previous != nil && !appendOnly(turn.Request, turn.Previous) {
+		return SkipNotAppendOnly, nil
+	}
+
+	if err := r.append(buildRecord(turn, now)); err != nil {
+		return "", err
+	}
 	state.samples++
 	return "", nil
 }
