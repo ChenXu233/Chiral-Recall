@@ -16,6 +16,7 @@ import (
 	"github.com/ChenXu233/Chiral-Recall/internal/attrib"
 	"github.com/ChenXu233/Chiral-Recall/internal/cache"
 	"github.com/ChenXu233/Chiral-Recall/internal/cost"
+	"github.com/ChenXu233/Chiral-Recall/internal/dataset"
 	"github.com/ChenXu233/Chiral-Recall/internal/optimizer"
 	"github.com/ChenXu233/Chiral-Recall/internal/server"
 	"github.com/ChenXu233/Chiral-Recall/internal/storage"
@@ -75,6 +76,13 @@ func main() {
 	)
 
 	log.Printf("upstream identity mechanism: %s", proxy.IdentityProvider())
+
+	// Training-data recording is opt-in: nothing is written unless the operator
+	// sets DATASET_ENABLED=true.
+	if cfg.DatasetEnabled {
+		proxy.SetRecorder(dataset.NewRecorder(cfg.DatasetDir))
+		log.Printf("dataset recording enabled: writing clean sequences to %s", cfg.DatasetDir)
+	}
 
 	// Initialize dashboard.
 	dashboard := server.NewDashboard(sqliteStore, blobStore)
@@ -159,6 +167,10 @@ type Config struct {
 	UnitIntervalTokens int
 	Pricing            cost.Pricing
 	OptimizerMode      optimizer.Mode
+	// DatasetEnabled stores clean conversations as local training data.
+	// Off by default: turning it on writes every prompt to disk.
+	DatasetEnabled bool
+	DatasetDir     string
 }
 
 func loadConfig() Config {
@@ -177,7 +189,9 @@ func loadConfig() Config {
 			CacheWritePerM:  getEnvFloat("PRICE_CACHE_WRITE_PER_M", 0),
 			OutputPerM:      getEnvFloat("PRICE_OUTPUT_PER_M", 0),
 		},
-		OptimizerMode: optimizerModeFromEnv(),
+		OptimizerMode:  optimizerModeFromEnv(),
+		DatasetEnabled: getEnvBool("DATASET_ENABLED", false),
+		DatasetDir:     getEnv("DATASET_DIR", getEnv("DATA_DIR", "/data")+"/dataset"),
 	}
 }
 

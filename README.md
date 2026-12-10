@@ -9,7 +9,7 @@
 
 默认不修改请求，以响应 usage 里的缓存计费字段为事实来源，在本地按消息、工具定义重建缓存前缀单元，给出未命中的起始点。主要适配前缀命中即缓存的 OpenAI-compatible 上游（DeepSeek 为主），同时兼容 Anthropic Messages API 与普通 OpenAI-compatible 网关。
 
-**目录**：[当前状态](#当前状态) · [前缀缓存的判定规则](#前缀缓存的判定规则) · [快速开始](#快速开始) · [能力](#能力) · [配置](#配置) · [API](#api) · [项目结构](#项目结构) · [开发](#开发) · [文档](#文档) · [许可](#许可)
+**目录**：[当前状态](#当前状态) · [前缀缓存的判定规则](#前缀缓存的判定规则) · [快速开始](#快速开始) · [能力](#能力) · [配置](#配置) · [训练数据](#训练数据) · [API](#api) · [项目结构](#项目结构) · [开发](#开发) · [文档](#文档) · [许可](#许可)
 
 ---
 
@@ -211,10 +211,60 @@ client = Anthropic(base_url="http://localhost:9881")
 | `PRICE_CURRENCY` | `USD` | 成本展示币种（仅展示，不做汇率换算） |
 | `OPTIMIZER_MODE` | `off` | `off` / `s0` / `s1` / `s2`；S2 会保留 baseline 前缀并追加尾部，改变语义 |
 | `ENABLE_OPTIMIZER` | `false` | 已废弃；true 映射到 `OPTIMIZER_MODE=s2` |
+| `DATASET_ENABLED` | `false` | 把干净会话按轮写成 JSONL 训练数据；**默认关闭**。开启后 prompt 与补全会落到本地磁盘 |
+| `DATASET_DIR` | `$DATA_DIR/dataset` | 训练数据目录，每个会话一个 `<session_id>.jsonl` |
 
 > DeepSeek 的缓存 TTL 由 provider 决定（通常几小时到几天，best-effort），无需用 `TTL_SECONDS` 对齐。
 >
 > 流式请求的命中统计依赖上游返回 usage。DeepSeek 流式需在请求里带 `stream_options: {"include_usage": true}`（或由客户端 SDK 设置）；未携带时本轮记为 `UNKNOWN`，不会误记成 MISS。
+
+---
+
+## 训练数据
+
+代理本来就要读完整的请求和响应，顺便存一份训练数据只是多写一个文件。默认关闭：不设 `DATASET_ENABLED=true` 就不会打开任何文件。
+
+```bash
+DATASET_ENABLED=true DATASET_DIR=/data/dataset UPSTREAM_URL=https://api.deepseek.com ./bin/chiral-recall
+```
+
+输出是每个会话一个 JSONL，一行一条样本。样本 = **这一轮模型看到的完整消息列表 + 它实际返回的 assistant 消息**，所以能直接喂给微调脚本：
+
+```json
+{"session_id":"sess_...","turn":2,"provider":"openai","model":"deepseek-chat",
+ "created_at":"2026-12-09T16:02:11Z",
+ "messages":[{"role":"user","content":"你好"},{"role":"assistant","content":"你好，有什么可以帮你？"},{"role":"user","content":"继续"}],
+ "finish_reason":"stop","usage":{"input_tokens":10,"output_tokens":5}}
+```
+
+assistant 消息按 provider 的线格式写：OpenAI-compatible 是 `content` / `reasoning_content` / `tool_calls`，Anthropic 是 `thinking` / `text` / `tool_use` 块。
+
+**只收干净序列。** 训练数据里一条坏链比少一条链糟糕得多。拒绝分两类：
+
+会**污染整个会话**的（此后该会话一律不收）：
+
+| 跳过原因 | 触发条件 |
+|---|---|
+| `model_changed` | 同一会话里换了模型 |
+| `reasoning_mode_changed` | 同一会话里思考模式变了（回复带/不带 reasoning，或请求的 `reasoning_effort` / `thinking` 变了） |
+
+这两项不在消息体里，一旦变过，后续轮次已经无法说明「同一个模型在同样条件下会怎么答」，链就断了。
+
+只**丢弃当前这一轮**的（后面的轮次照收）：
+
+| 跳过原因 | 触发条件 |
+|---|---|
+| `not_append_only` | 客户端改写了历史（上一轮的 prompt 不再是本轮前缀） |
+| `optimizer_rewrite` | `OPTIMIZER_MODE` 改写过程请求，落盘的就不再是客户端原话 |
+| `upstream_status` | 上游非 200 |
+| `empty_reply` / `truncated_reply` | 没有补全内容，或被 `length` / `max_tokens` 截断 |
+| `no_model` | 请求里没有 model |
+
+每条样本自带完整对话，所以单轮丢弃不会毁掉前后样本。
+
+回合制工具调用（assistant 出 `tool_calls` → 客户端回 `tool` 消息）是 append-only 的，会被正常收录。
+
+> 这是把用户 prompt 写到磁盘的功能。多人共用一套部署时，先想清楚谁能读到 `DATASET_DIR`。
 
 ---
 
@@ -276,6 +326,7 @@ internal/
   cause/            # turn 级成因分类
   clientid/         # 客户端会话 alias（只存哈希）
   cost/             # 价格换算
+  dataset/          # 训练数据落盘（干净序列过滤 + JSONL），默认关闭
   diff/             # 字节级 diff（证据层）
   identity/         # 上游身份传播
   lineage/          # 请求前缀 DAG 持久化
@@ -329,6 +380,7 @@ CI 与发版流程见 [docs/ci.md](docs/ci.md)。
 
 - [设计与算法（白皮书）](docs/whitepaper.md)：真实缓存模型、前缀 DAG、单元模型、diff、优化器安全边界
 - [Dashboard 指南](docs/guide/dashboard.md)：界面、字段与已知限制
+- [训练数据](docs/guide/dataset.md)：落盘格式、过滤规则、怎么接到训练脚本
 - [构建与发版](docs/ci.md)：仓库分工、流水线、密钥
 - [品牌标记](docs/logo/README.md)：标记与字标的变体、配色
 - [OpenAPI Spec](docs/swagger.yaml)：运行时提供 `docs/swagger.json`，`swagger.yaml` 供人阅读，两者路径与定义由测试强制对齐
