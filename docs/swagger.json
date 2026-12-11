@@ -53,17 +53,49 @@
           "sessions"
         ],
         "summary": "List sessions",
+        "parameters": [
+          {
+            "type": "integer",
+            "description": "How many sessions to return (1..200, default 50)",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "Offset into the session list (>= 0, default 0)",
+            "name": "offset",
+            "in": "query"
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
             "schema": {
               "type": "object",
-              "additionalProperties": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/definitions/types.Session"
+              "properties": {
+                "sessions": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/types.Session"
+                  }
+                },
+                "limit": {
+                  "type": "integer"
+                },
+                "offset": {
+                  "type": "integer"
+                },
+                "total": {
+                  "type": "integer",
+                  "description": "Total session count across all pages"
                 }
               }
+            }
+          },
+          "400": {
+            "description": "limit or offset out of range",
+            "schema": {
+              "type": "string"
             }
           }
         }

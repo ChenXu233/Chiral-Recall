@@ -28,10 +28,28 @@ export interface paths {
   "/api/sessions": {
     /** Get all sessions with cache statistics */
     get: {
+      parameters: {
+        query: {
+          /** How many sessions to return (1..200, default 50) */
+          limit?: number;
+          /** Offset into the session list (>= 0, default 0) */
+          offset?: number;
+        };
+      };
       responses: {
         /** OK */
         200: {
-          schema: { [key: string]: definitions["types.Session"][] };
+          schema: {
+            sessions?: definitions["types.Session"][];
+            limit?: number;
+            offset?: number;
+            /** @description Total session count across all pages */
+            total?: number;
+          };
+        };
+        /** limit or offset out of range */
+        400: {
+          schema: string;
         };
       };
     };
