@@ -4,13 +4,52 @@
  */
 
 export interface paths {
+  "/api/events": {
+    /** Stream new turn events as Server-Sent Events; an optional session_id filters the stream */
+    get: {
+      parameters: {
+        query: {
+          /** Only stream this session */
+          session_id?: string;
+        };
+      };
+      responses: {
+        /** SSE stream: event turn, data {session_id, turn} */
+        200: {
+          schema: string;
+        };
+        /** event stream not available */
+        503: {
+          schema: string;
+        };
+      };
+    };
+  };
   "/api/sessions": {
     /** Get all sessions with cache statistics */
     get: {
+      parameters: {
+        query: {
+          /** How many sessions to return (1..200, default 50) */
+          limit?: number;
+          /** Offset into the session list (>= 0, default 0) */
+          offset?: number;
+        };
+      };
       responses: {
         /** OK */
         200: {
-          schema: { [key: string]: definitions["types.Session"][] };
+          schema: {
+            sessions?: definitions["types.Session"][];
+            limit?: number;
+            offset?: number;
+            /** @description Total session count across all pages */
+            total?: number;
+          };
+        };
+        /** limit or offset out of range */
+        400: {
+          schema: string;
         };
       };
     };
@@ -36,6 +75,89 @@ export interface paths {
       };
     };
   };
+  "/api/sessions/{id}/calibration": {
+    /** Compare local cache-hit prediction with provider-reported usage */
+    get: {
+      parameters: {
+        path: {
+          /** Session ID */
+          id: string;
+        };
+      };
+      responses: {
+        /** OK */
+        200: {
+          schema: {
+            session_id?: string;
+            calibration?: definitions["calib.Stats"];
+            rule?: definitions["cacherule.Rule"];
+            effective?: definitions["cacherule.Rule"];
+            inferred?: definitions["reverse.Inference"];
+            /** @description rule/effective/inferred explain why the prediction was off, not just by how much */
+            note?: string;
+          };
+        };
+        /** not found */
+        404: {
+          schema: string;
+        };
+      };
+    };
+  };
+  "/api/sessions/{id}/causes": {
+    /** Rank cache miss causes for a session, with wasted tokens */
+    get: {
+      parameters: {
+        path: {
+          /** Session ID */
+          id: string;
+        };
+      };
+      responses: {
+        /** OK */
+        200: {
+          schema: {
+            session_id?: string;
+            causes?: definitions["cause.Summary"];
+          };
+        };
+        /** not found */
+        404: {
+          schema: string;
+        };
+      };
+    };
+  };
+  "/api/sessions/{id}/cost": {
+    /** Price session and per-turn token usage with the configured rates */
+    get: {
+      parameters: {
+        path: {
+          /** Session ID */
+          id: string;
+        };
+      };
+      responses: {
+        /** OK */
+        200: {
+          schema: {
+            session_id?: string;
+            enabled?: boolean;
+            pricing?: definitions["cost.Pricing"];
+            session?: definitions["cost.Breakdown"];
+            turns?: {
+              turn_number?: number;
+              cost?: definitions["cost.Breakdown"];
+            }[];
+          };
+        };
+        /** not found */
+        404: {
+          schema: string;
+        };
+      };
+    };
+  };
   "/api/turns/{id}/diff": {
     /** Get diff between consecutive turns */
     get: {
@@ -46,7 +168,7 @@ export interface paths {
         };
       };
       responses: {
-        /** OK */
+        /** OK (null when there is no previous turn) */
         200: {
           schema: definitions["diff.DiffResult"];
         };
@@ -62,7 +184,151 @@ export interface paths {
     };
   };
   "/api/turns/{id}/optimized-diff": {
-    /** Get diff between raw and optimized request */
+    /** Get diff between raw and optimized request (null when no optimization) */
+    get: {
+      parameters: {
+        path: {
+          /** Turn ID (format: sessionID_turnNumber) */
+          id: string;
+        };
+      };
+      responses: {
+        /** OK (null when no optimization) */
+        200: {
+          schema: definitions["diff.DiffResult"];
+        };
+        /** invalid turn id */
+        400: {
+          schema: string;
+        };
+        /** raw blob not found */
+        404: {
+          schema: string;
+        };
+      };
+    };
+  };
+  "/api/turns/{id}/optimizer-preview": {
+    /** Compute what S1/S2 would change for a turn without sending it upstream */
+    get: {
+      parameters: {
+        path: {
+          /** Turn ID (format: sessionID_turnNumber) */
+          id: string;
+        };
+        query: {
+          /** Optimizer mode: s0, s1 or s2 (default s2) */
+          mode?: string;
+        };
+      };
+      responses: {
+        /** OK */
+        200: {
+          schema: { [key: string]: unknown };
+        };
+        /** invalid turn id or mode */
+        400: {
+          schema: string;
+        };
+        /** session or turn blob not found */
+        404: {
+          schema: string;
+        };
+      };
+    };
+  };
+  "/api/turns/{id}/prompt-diff": {
+    /** Get prompt-visible diff and earliest divergence */
+    get: {
+      parameters: {
+        path: {
+          /** Turn ID (format: sessionID_turnNumber) */
+          id: string;
+        };
+      };
+      responses: {
+        /** OK (null when there is no previous turn) */
+        200: {
+          schema: definitions["promptdiff.Result"];
+        };
+        /** invalid turn id */
+        400: {
+          schema: string;
+        };
+        /** blob or session not found */
+        404: {
+          schema: string;
+        };
+      };
+    };
+  };
+  "/api/sessions/{id}/cache-rule": {
+    /** Return the static provider cache rule next to the block size, minimum cacheable length, retention window and stable prefix inferred from this session usage. Documented and observed numbers are separated: min_source/block_source say where each value came from, and exact_hits says the provider reports exact cached lengths so no block applies. */
+    get: {
+      parameters: {
+        path: {
+          /** Session ID */
+          id: string;
+        };
+      };
+      responses: {
+        /** OK */
+        200: {
+          schema: {
+            session_id?: string;
+            /** @description Adapter that decoded the request */
+            adapter?: string;
+            /** @description Cache family owner, resolved from the model name first */
+            provider?: string;
+            model?: string;
+            turns?: number;
+            rule?: definitions["cacherule.Rule"];
+            effective?: definitions["cacherule.Rule"];
+            inferred?: definitions["reverse.Inference"];
+          };
+        };
+        /** session not found */
+        404: {
+          schema: string;
+        };
+      };
+    };
+  };
+  "/api/cache-rule": {
+    /** Merge the reverse inference of recent sessions that share a provider/model pair. One session rarely has enough hits to pin a rule; the deployment does. Bounds only tighten when merged. */
+    get: {
+      parameters: {
+        query: {
+          /** Adapter or provider name (deepseek|openai|xai|anthropic) */
+          provider?: string;
+          /** Model name, exact match */
+          model?: string;
+          /** How many recent matching sessions to aggregate (1..100, default 20) */
+          sessions?: number;
+        };
+      };
+      responses: {
+        /** OK */
+        200: {
+          schema: {
+            provider?: string;
+            model?: string;
+            sessions_used?: number;
+            sessions_scanned?: number;
+            rule?: definitions["cacherule.Rule"];
+            effective?: definitions["cacherule.Rule"];
+            inferred?: definitions["reverse.Inference"];
+          };
+        };
+        /** invalid sessions parameter */
+        400: {
+          schema: string;
+        };
+      };
+    };
+  };
+  "/api/turns/{id}/repair-plan": {
+    /** Plan how to make a turn hit the provider cache: ranked actions with semantic risk, expected recovered tokens and a blocker when a step cannot work. Read-only — nothing is rewritten and nothing is sent upstream. */
     get: {
       parameters: {
         path: {
@@ -73,13 +339,17 @@ export interface paths {
       responses: {
         /** OK */
         200: {
-          schema: definitions["diff.DiffResult"];
+          schema: {
+            turn_id?: string;
+            plan?: definitions["repair.Plan"];
+            inferred?: definitions["reverse.Inference"];
+          };
         };
         /** invalid turn id */
         400: {
           schema: string;
         };
-        /** blob not found */
+        /** session or turn not found */
         404: {
           schema: string;
         };
@@ -94,7 +364,7 @@ export interface definitions {
     hunks?: string[];
     raw?: string;
     stats?: definitions["diff.DiffStats"];
-    optimizable?: boolean | null;
+    optimizable?: boolean;
   };
   "diff.DiffStats": {
     deletions?: number;
@@ -110,6 +380,211 @@ export interface definitions {
     provider?: string;
     turn_count?: number;
     updated_at?: string;
+    cache_unknown?: number;
+    client_quality?: string;
+    client_aliases?: number;
+    client_conflicts?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    cached_input_tokens?: number;
+    cache_creation_input_tokens?: number;
+  };
+  "cost.Breakdown": {
+    currency?: string;
+    actual?: number;
+    full?: number;
+    saved?: number;
+    wasted?: number;
+    prompt_tokens?: number;
+    cached_input_tokens?: number;
+    cache_write_tokens?: number;
+    uncached_input_tokens?: number;
+    output_tokens?: number;
+  };
+  "cost.Pricing": {
+    currency?: string;
+    input_per_m?: number;
+    cached_input_per_m?: number;
+    cache_write_per_m?: number;
+    output_per_m?: number;
+  };
+  "cause.Bucket": {
+    reason?: string;
+    prompt_kind?: string;
+    turns?: number;
+    prompt_tokens?: number;
+    cached_tokens?: number;
+    wasted_tokens?: number;
+  };
+  "cause.Summary": {
+    session_id?: string;
+    turns?: number;
+    observed_turns?: number;
+    hit_turns?: number;
+    partial_hit_turns?: number;
+    miss_turns?: number;
+    first_turn_turns?: number;
+    no_usage_turns?: number;
+    prompt_tokens?: number;
+    cached_tokens?: number;
+    wasted_tokens?: number;
+    buckets?: definitions["cause.Bucket"][];
+  };
+  "calib.KindStats": {
+    turns?: number;
+    over_turns?: number;
+    under_turns?: number;
+    exact_turns?: number;
+    predicted_hit_tokens?: number;
+    actual_hit_tokens?: number;
+    abs_error_tokens?: number;
+  };
+  "calib.Stats": {
+    turns?: number;
+    observed_turns?: number;
+    predicted_turns?: number;
+    hit_turns_predicted?: number;
+    hit_turns_actual?: number;
+    hit_class_correct?: number;
+    exact_turns?: number;
+    over_turns?: number;
+    under_turns?: number;
+    predicted_hit_tokens?: number;
+    actual_hit_tokens?: number;
+    prompt_tokens?: number;
+    abs_error_tokens?: number;
+    max_abs_error_tokens?: number;
+    coverage?: number;
+    actual_hit_rate?: number;
+    predicted_hit_rate?: number;
+    mean_abs_error_tokens?: number;
+    abs_error_ratio?: number;
+    bias_tokens?: number;
+    bias_ratio?: number;
+    hit_accuracy?: number;
+    by_kind?: { [key: string]: definitions["calib.KindStats"] };
+    block_alignment?: { [key: string]: number };
+    suggested_block?: number;
+    suggested_block_share?: number;
+  };
+  "promptdiff.Divergence": {
+    path?: string;
+    message_index?: number;
+    tool_index?: number;
+    char_offset?: number;
+    old?: string;
+    new?: string;
+  };
+  "promptdiff.Result": {
+    kind?: string;
+    first_divergence?: definitions["promptdiff.Divergence"];
+    changes?: string[];
+    prompt_equal?: boolean;
+    raw_equal?: boolean;
+  };
+  /** @description Documented cache partition for one provider/model pair. Zero means unknown, never a guess. */
+  "cacherule.Rule": {
+    provider?: string;
+    /** @enum {string} */
+    family?: "prefix_unit" | "breakpoint" | "explicit" | "unknown";
+    /** @description Model pattern the rule was matched by ("*" is the family default) */
+    model?: string;
+    /** @description Smallest cacheable prefix; 0 means unpublished and left to inference */
+    min_cache_tokens?: number;
+    /** @enum {string} */
+    min_source?: "declared" | "documented" | "inferred" | "unknown";
+    /** @description Rounding granularity of the cached prefix; 0 means exact or unknown */
+    block_tokens?: number;
+    /** @enum {string} */
+    block_source?: "declared" | "documented" | "inferred" | "unknown";
+    /** @description Checkpoints a request may carry; 0 when the provider has none */
+    max_breakpoints?: number;
+    /** @description True when the request must carry cache_control for anything to be cached */
+    explicit_markers?: boolean;
+    /** @description True when the provider reports exact cached lengths, so no block granularity applies */
+    exact_hits?: boolean;
+    /** @description Declared retention; absent when automatic or unpublished */
+    ttl_seconds?: number;
+    notes?: string[];
+  };
+  /** @description What the observed usage proves about the cache partition. Every number is a bound with evidence, never a point estimate. */
+  "reverse.Inference": {
+    provider?: string;
+    model?: string;
+    family?: string;
+    samples?: number;
+    hit_samples?: number;
+    /** @description Provider reports exact lengths: the divisor scan is skipped because granularity does not apply */
+    exact_hits?: boolean;
+    /** @description Coarsest stride dividing every observed hit (an upper bound on the real block) */
+    block_upper_tokens?: number;
+    /** @description Every candidate still possible; more than one means not pinned down */
+    block_divisors?: number[];
+    block_source?: string;
+    /** @description Smallest observed hit: the real minimum is at most this */
+    min_cache_tokens_upper?: number;
+    /** @description Largest stable prefix that still missed: the real minimum is above this */
+    min_cache_tokens_lower?: number;
+    /** @description A stable prefix still hit after this gap: TTL >= this */
+    ttl_lower_seconds?: number;
+    /** @description A stable prefix missed after this gap: TTL < this */
+    ttl_upper_seconds?: number;
+    /** @description Which turn pair produced the upper bound */
+    ttl_reason?: string;
+    /** @description Byte-exact prefix every observation repeats; measured, not estimated */
+    stable_prefix_bytes?: number;
+    /** @description Proportional estimate of where the cached prefix ended in the newest sample */
+    boundary_tokens?: number;
+    /** @description Local tokenization rate derived from usage */
+    tokens_per_byte?: number;
+    /** @enum {string} */
+    confidence?: "none" | "low" | "medium" | "high";
+    evidence?: string[];
+    warnings?: string[];
+  };
+  /** @description A read-only plan for making one turn hit cache. */
+  "repair.Plan": {
+    provider?: string;
+    model?: string;
+    family?: string;
+    prompt_tokens?: number;
+    cached_tokens?: number;
+    wasted_tokens?: number;
+    /** @description Best single action; capped at wasted_tokens */
+    recoverable_tokens?: number;
+    stable_prefix_bytes?: number;
+    stable_boundary_tokens?: number;
+    /** @description Last message fully inside the stable prefix, -1 when none fits */
+    stable_message_index?: number;
+    existing_breakpoints?: { [key: string]: unknown }[];
+    actions?: definitions["repair.Action"][];
+    notes?: string[];
+  };
+  "repair.Action": {
+    /** @enum {string} */
+    kind?:
+      | "nothing"
+      | "add_breakpoint"
+      | "move_breakpoint"
+      | "reorder_tools"
+      | "keep_unit_prefix"
+      | "evict_dynamic_content"
+      | "below_minimum"
+      | "provider_side";
+    summary?: string;
+    detail?: string;
+    /**
+     * @description none leaves the prompt text untouched
+     * @enum {string}
+     */
+    semantic_risk?: "none" | "low" | "medium";
+    /** @description Zeroed when a blocker makes the step impossible */
+    expected_recovered_tokens?: number;
+    /** @description Why the step cannot work, e.g. a prefix below the provider minimum */
+    blocker?: string;
+    path?: string;
+    message_index?: number;
+    tool_index?: number;
   };
 }
 

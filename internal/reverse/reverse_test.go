@@ -1,6 +1,7 @@
 package reverse
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -194,5 +195,43 @@ func TestMergeWithoutHits(t *testing.T) {
 	}
 	if len(merged.Warnings) == 0 {
 		t.Fatal("no hits must warn, not return confident zeros")
+	}
+}
+
+// TestMarshalJSONUsesSeconds guards the wire unit: the fields are named
+// ttl_lower_seconds / ttl_upper_seconds, so a time.Duration must not leak
+// through as nanoseconds — 2m has to arrive as 120, not 120000000000.
+func TestMarshalJSONUsesSeconds(t *testing.T) {
+	raw, err := json.Marshal(Inference{TTLLower: 2 * time.Minute, TTLUpper: 88 * time.Minute})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var wire struct {
+		TTLLower *int64 `json:"ttl_lower_seconds"`
+		TTLUpper *int64 `json:"ttl_upper_seconds"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if wire.TTLLower == nil || *wire.TTLLower != 120 {
+		t.Fatalf("ttl_lower_seconds must be seconds, got %v (%s)", wire.TTLLower, raw)
+	}
+	if wire.TTLUpper == nil || *wire.TTLUpper != 5280 {
+		t.Fatalf("ttl_upper_seconds must be seconds, got %v (%s)", wire.TTLUpper, raw)
+	}
+
+	// A zero bound stays absent rather than becoming an explicit 0.
+	empty, err := json.Marshal(Inference{Samples: 1})
+	if err != nil {
+		t.Fatalf("marshal empty: %v", err)
+	}
+	var absent map[string]json.RawMessage
+	if err := json.Unmarshal(empty, &absent); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"ttl_lower_seconds", "ttl_upper_seconds"} {
+		if _, ok := absent[key]; ok {
+			t.Fatalf("zero %s must be omitted, got %s", key, empty)
+		}
 	}
 }

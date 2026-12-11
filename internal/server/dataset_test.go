@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/dataset"
 )
@@ -36,6 +37,22 @@ func datasetSamples(t *testing.T, dir, sessionID string) []dataset.Record {
 	return records
 }
 
+// waitForDatasetSamples waits until the recorder has written want samples for
+// the session. The recorder runs after AppendTurn inside the same async
+// backfill, so a turn being visible in SQLite does not mean its sample is on
+// disk yet.
+func waitForDatasetSamples(t *testing.T, dir, sessionID string, want int) []dataset.Record {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		records := datasetSamples(t, dir, sessionID)
+		if len(records) >= want || time.Now().After(deadline) {
+			return records
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestProxyRecordsCleanTurnsWhenEnabled(t *testing.T) {
 	var reply string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +75,7 @@ func TestProxyRecordsCleanTurnsWhenEnabled(t *testing.T) {
 	sessionID := resp.Header.Get("X-Chiral-Session-Id")
 	waitForTurns(t, store, sessionID, 1)
 
-	records := datasetSamples(t, dir, sessionID)
+	records := waitForDatasetSamples(t, dir, sessionID, 1)
 	if len(records) != 1 {
 		t.Fatalf("expected 1 sample, got %d", len(records))
 	}
@@ -78,7 +95,7 @@ func TestProxyRecordsCleanTurnsWhenEnabled(t *testing.T) {
 		t.Fatalf("append-only continuation moved session: %s -> %s", sessionID, continued)
 	}
 	waitForTurns(t, store, sessionID, 2)
-	if got := len(datasetSamples(t, dir, sessionID)); got != 2 {
+	if got := len(waitForDatasetSamples(t, dir, sessionID, 2)); got != 2 {
 		t.Fatalf("expected 2 samples after the continuation, got %d", got)
 	}
 
@@ -170,7 +187,7 @@ func TestProxyRecordsStreamedTurn(t *testing.T) {
 	sessionID := resp.Header.Get("X-Chiral-Session-Id")
 	waitForTurns(t, store, sessionID, 1)
 
-	records := datasetSamples(t, dir, sessionID)
+	records := waitForDatasetSamples(t, dir, sessionID, 1)
 	if len(records) != 1 {
 		t.Fatalf("expected 1 streamed sample, got %d", len(records))
 	}

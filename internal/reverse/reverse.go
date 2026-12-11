@@ -14,6 +14,7 @@
 package reverse
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -81,6 +82,24 @@ type Inference struct {
 	Confidence string   `json:"confidence"`
 	Evidence   []string `json:"evidence,omitempty"`
 	Warnings   []string `json:"warnings,omitempty"`
+}
+
+// MarshalJSON writes the retention bounds as whole seconds. A bare
+// time.Duration marshals as nanoseconds, so a 2-minute lower bound would reach
+// the UI as ttl_lower_seconds=120000000000 and read as "33333h".
+func (i Inference) MarshalJSON() ([]byte, error) {
+	// The embedded alias carries every field; the two named here are shallower
+	// and therefore win over the alias' own (nanosecond) copies.
+	type plain Inference
+	return json.Marshal(struct {
+		plain
+		TTLLower int64 `json:"ttl_lower_seconds,omitempty"`
+		TTLUpper int64 `json:"ttl_upper_seconds,omitempty"`
+	}{
+		plain:    plain(i),
+		TTLLower: int64(i.TTLLower / time.Second),
+		TTLUpper: int64(i.TTLUpper / time.Second),
+	})
 }
 
 // blockCandidates lists the strides providers are known to use. The largest

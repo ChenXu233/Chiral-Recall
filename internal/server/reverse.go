@@ -2,9 +2,7 @@ package server
 
 import (
 	"errors"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/ChenXu233/Chiral-Recall/internal/adapter"
 	"github.com/ChenXu233/Chiral-Recall/internal/cacherule"
@@ -140,27 +138,6 @@ func describeRule(rule cacherule.Rule) map[string]interface{} {
 		out["ttl_seconds"] = int(rule.TTL.Seconds())
 	}
 	return out
-}
-
-// clockSkewSeconds reports how far the newest observation is from now, so the
-// UI can warn that a TTL bound may have expired since it was measured.
-func clockSkewSeconds(at time.Time, now time.Time) int {
-	if at.IsZero() {
-		return 0
-	}
-	skew := int(now.Sub(at).Seconds())
-	if skew < 0 {
-		return 0
-	}
-	return skew
-}
-
-func parseTurnNumber(raw string) (int, bool) {
-	value, err := strconv.Atoi(raw)
-	if err != nil || value <= 0 {
-		return 0, false
-	}
-	return value, true
 }
 
 func trimSuffix(path, suffix string) (string, bool) {
